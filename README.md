@@ -27,7 +27,7 @@ runtime beyond the terminal.
 ### One-liner (macOS / Linux)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dnysaz/zanno/main/install.sh | sh
+curl -fsSL https://dnysaz.github.io/zanno-web/install.sh | sh
 ```
 
 This downloads the prebuilt binary for your OS/architecture from the latest
@@ -45,7 +45,7 @@ ZANNO_INSTALL_DIR=/usr/local/bin sh install.sh  # change destination
 ### One-liner (Windows PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/dnysaz/zanno/main/install.ps1 | iex
+irm https://dnysaz.github.io/zanno-web/install.ps1 | iex
 ```
 
 ### From a local checkout

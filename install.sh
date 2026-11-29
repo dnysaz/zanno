@@ -1,6 +1,6 @@
 #!/bin/sh
 # zanno installer — works both from a local checkout and via:
-#   curl -fsSL https://raw.githubusercontent.com/dnysaz/zanno/main/install.sh | sh
+#   curl -fsSL https://dnysaz.github.io/zanno-web/install.sh | sh
 set -eu
 
 REPO="dnysaz/zanno"
