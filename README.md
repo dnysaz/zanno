@@ -74,6 +74,8 @@ cargo build --release
 Prebuilt archives for Linux x86_64, macOS arm64 and Windows x86_64 are attached
 to every version tag by `.github/workflows/release.yml`. Each archive contains
 both `zanno` and `zn`, and a `checksums.txt` file is published alongside them.
+Browse or download them directly at
+https://github.com/dnysaz/zanno/releases (latest: `v0.1.0`).
 
 ## Usage
 
