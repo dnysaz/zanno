@@ -1,0 +1,130 @@
+# zanno
+
+A tiny, terminal-first text editor with mouse selection, clipboard support and
+VSCode-like syntax colors. Think "nano, but with a mouse and colors".
+
+Release binary on macOS is about **430 KB** — no Electron, no GUI toolkit, no
+runtime beyond the terminal.
+
+## Features
+
+- Click to place the cursor, drag to select, scroll wheel to scroll
+- `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`, `Ctrl/Cmd+A`
+- Native clipboard on macOS / Windows / Linux, plus **OSC 52** fallback for SSH
+- Terminal-native paste (bracketed paste) — the terminal's own `Cmd/Ctrl+V` just works
+- VSCode Dark+/Light+ inspired colors for Rust, Python, JS/TS, Go, C/C++, Java,
+  JSON, Markdown, shell, YAML, TOML, HTML/CSS, SQL, Ruby, Swift and Kotlin
+- Find with live search and find-and-replace, both in scrollable modals
+- Character count on the right side of the status bar
+- Line numbers, status bar, undo/redo, auto-indent, prompt-based open/save
+- Shift+arrow selection, PageUp/PageDown, Ctrl+Home/End
+- Automatic color-depth detection, with a 256-color fallback for older macOS Terminal.app
+- Short `zn` alias — run `zn notes.txt` instead of `zanno notes.txt`
+- No config file, no plugins, no dependencies at runtime other than the binary
+
+## Install
+
+### macOS / Linux
+
+```bash
+cd zanno
+./install.sh
+```
+
+or directly:
+
+```bash
+cargo install --path . --force
+```
+
+Cargo puts the binary in `~/.cargo/bin`. If `zanno` is not found, add that
+directory to your `PATH`.
+
+### Windows (PowerShell)
+
+```powershell
+.\install.ps1
+```
+
+Then make sure `%USERPROFILE%\.cargo\bin` is in your `PATH`.
+
+### From source / custom target
+
+```bash
+cargo build --release
+./target/release/zanno --help
+```
+
+Prebuilt binaries for Linux x86_64, macOS arm64 and Windows x86_64 are produced
+by `.github/workflows/release.yml` on version tags.
+
+## Usage
+
+```bash
+zanno                     # empty buffer
+zanno notes.txt           # open a file
+zn notes.txt              # same thing, short alias
+zanno --theme light       # VSCode Light+ palette
+zanno --no-mouse          # disable mouse capture (some SSH setups)
+```
+
+`zn` is a symlink created by `install.sh` (or a copied `zn.exe` on Windows), so
+both names run exactly the same binary.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `Ctrl/Cmd+S` | Save (asks for a name for new files) |
+| `Ctrl/Cmd+O` | Open file |
+| `Ctrl/Cmd+N` | New buffer |
+| `Ctrl/Cmd+A` | Select all |
+| `Ctrl/Cmd+F` | Find (live search, modal) |
+| `Ctrl/Cmd+H` | Find and replace (modal) |
+| `Ctrl/Cmd+C` / `Ctrl/Cmd+V` | Copy / paste |
+| `Ctrl/Cmd+X` | Cut |
+| `Ctrl/Cmd+Z` | Undo (`Ctrl/Cmd+Shift+Z` redo) |
+| `Ctrl/Cmd+Q` | Quit (twice if unsaved) |
+| `F1` | Show help modal (keys, MIT license, scrollable) |
+| `F2` / `F3` | Replace one / replace all inside the find-replace modal |
+| Click / drag / wheel | Cursor / selection / scrolling |
+| `Shift+arrows` | Extend selection |
+| `Esc` | Clear selection or cancel a prompt |
+
+On macOS, both `Ctrl` and `Cmd` work for the shortcuts.
+
+## Find and replace
+
+`Ctrl/Cmd+F` opens the Find modal; `Ctrl/Cmd+H` opens Find and Replace. If text is
+selected when you open it, the selection becomes the initial search term.
+
+- Type to search live. Every match is highlighted; the active one uses a brighter color.
+- `Enter` or `Down` jumps to the next match, `Up` to the previous one.
+- `Tab` switches between the Find and Replace fields; in Find-only mode it toggles
+  case sensitivity.
+- `Ctrl/Cmd+R` replaces the active match; `Ctrl/Cmd+Shift+R` replaces all matches.
+  `F2` and `F3` do the same if modifier combinations are awkward in your terminal.
+- The mouse wheel also moves between matches. `Esc` closes the modal.
+
+The character count (including line breaks) is displayed at the bottom right of
+the status bar.
+
+## Notes
+
+- Mouse capture is a **terminal feature**. It works in iTerm2, kitty, Alacritty,
+  WezTerm and Windows Terminal. Some older terminals don't report drag events;
+  use `--no-mouse` and Shift+arrows there.
+- Copy uses the native clipboard first, then falls back to OSC 52, so copying
+  from a remote SSH session still works in OSC-52-capable terminals.
+- Pasting with the terminal's own `Cmd/Ctrl+V` is handled by bracketed paste
+  and does not need clipboard access at all.
+- Line wrapping is disabled while zanno is open, so long lines clip instead of
+  breaking the layout.
+- Older macOS Terminal.app builds accept RGB escapes but approximate them into a
+  dark palette. zanno detects this and converts colors to 256-color values
+  automatically. You can force a mode with `ZANNO_COLOR=truecolor|256|16|none`,
+  or disable colors completely with `NO_COLOR=1`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
