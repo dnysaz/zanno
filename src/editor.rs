@@ -184,7 +184,35 @@ impl Editor {
         match event {
             Event::Key(key) => self.handle_key(key),
             Event::Mouse(mouse) => self.handle_mouse(mouse),
-            Event::Paste(text) => self.insert_text(&text),
+            Event::Paste(text) => {
+                // Paste must go to the active modal, never to the document
+                // behind it.
+                if self.help.is_some() {
+                    return Ok(());
+                }
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.input.push_str(&text);
+                    return Ok(());
+                }
+                let query_changed = if let Some(find) = self.find.as_mut() {
+                    match find.field {
+                        FindField::Query => {
+                            find.query.push_str(&text);
+                            true
+                        }
+                        FindField::Replacement => {
+                            find.replacement.push_str(&text);
+                            false
+                        }
+                    }
+                } else {
+                    self.insert_text(&text);
+                    false
+                };
+                if query_changed {
+                    self.on_query_changed();
+                }
+            }
             Event::Resize(w, h) => {
                 self.width = w;
                 self.height = h;
@@ -315,6 +343,13 @@ impl Editor {
             return;
         };
         match key.code {
+            KeyCode::Char('v' | 'V')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    || key.modifiers.contains(KeyModifiers::SUPER) =>
+            {
+                let text = self.clipboard.clone();
+                prompt.input.push_str(&text);
+            }
             KeyCode::Char(c)
                 if !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::SUPER) =>
@@ -378,7 +413,12 @@ impl Editor {
                 self.scroll_to_cursor();
             }
             MouseEventKind::ScrollDown => {
-                self.top = (self.top + 3).min(self.buffer.lines.len().saturating_sub(1));
+                let max_top = self
+                    .buffer
+                    .lines
+                    .len()
+                    .saturating_sub(self.view_height() as usize);
+                self.top = (self.top + 3).min(max_top);
             }
             MouseEventKind::ScrollUp => {
                 self.top = self.top.saturating_sub(3);
@@ -759,12 +799,35 @@ impl Editor {
 
         if command {
             if let KeyCode::Char(c) = key.code {
-                if c.to_ascii_lowercase() == 'r' {
-                    if mods.contains(KeyModifiers::SHIFT) {
-                        self.replace_all();
-                    } else {
-                        self.replace_one();
+                match c.to_ascii_lowercase() {
+                    'r' => {
+                        if mods.contains(KeyModifiers::SHIFT) {
+                            self.replace_all();
+                        } else {
+                            self.replace_one();
+                        }
                     }
+                    'v' => {
+                        let text = self.clipboard.clone();
+                        let query_changed = if let Some(find) = self.find.as_mut() {
+                            match find.field {
+                                FindField::Query => {
+                                    find.query.push_str(&text);
+                                    true
+                                }
+                                FindField::Replacement => {
+                                    find.replacement.push_str(&text);
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if query_changed {
+                            self.on_query_changed();
+                        }
+                    }
+                    _ => {}
                 }
             }
             return;
@@ -1097,8 +1160,9 @@ impl Editor {
             if self.mouse { "on" } else { "off" },
             theme.name,
         );
-        let total_chars =
-            lines.iter().map(|line| line.len()).sum::<usize>() + lines.len().saturating_sub(1);
+        let total_chars = lines.iter().map(|line| line.len()).sum::<usize>()
+            + lines.len().saturating_sub(1)
+            + usize::from(self.buffer.trailing_newline);
         let right = format!("Chars: {} ", total_chars);
         let gap = (width as usize)
             .saturating_sub(display_width(&left, tab_width) + display_width(&right, tab_width));
@@ -1396,7 +1460,7 @@ fn push_wrapped_word(
 
 fn help_lines() -> Vec<String> {
     vec![
-        "ZANNO 0.1.0".to_string(),
+        "ZANNO 0.1.1".to_string(),
         "A tiny terminal-first editor with mouse selection and VSCode-like colors.".to_string(),
         String::new(),
         "KEYBINDINGS".to_string(),

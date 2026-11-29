@@ -15,6 +15,10 @@ pub enum Depth {
 /// palette, which makes light text look dark. For those builds we quantize to
 /// the xterm-256 palette ourselves.
 pub fn depth() -> Depth {
+    // NO_COLOR is a standard opt-out and wins over our own override.
+    if env::var_os("NO_COLOR").is_some() {
+        return Depth::None;
+    }
     if let Ok(value) = env::var("ZANNO_COLOR") {
         match value.trim().to_ascii_lowercase().as_str() {
             "truecolor" | "24bit" => return Depth::True,
@@ -23,9 +27,6 @@ pub fn depth() -> Depth {
             "none" => return Depth::None,
             _ => {}
         }
-    }
-    if env::var_os("NO_COLOR").is_some() {
-        return Depth::None;
     }
 
     let colorterm = env::var("COLORTERM")

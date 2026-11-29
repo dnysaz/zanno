@@ -25,6 +25,12 @@ pub struct Buffer {
     pub path: Option<PathBuf>,
     pub modified: bool,
     pub language: String,
+    /// Whether the saved file ends with a newline. Kept separate from `lines`
+    /// because a trailing newline terminates the last line rather than adding
+    /// an extra empty one.
+    pub trailing_newline: bool,
+    /// Whether the file originally used Windows CRLF line endings.
+    pub crlf: bool,
 }
 
 impl Default for Buffer {
@@ -40,15 +46,25 @@ impl Buffer {
             path: None,
             modified: false,
             language: "text".to_string(),
+            trailing_newline: false,
+            crlf: false,
         }
     }
 
     pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let text = fs::read_to_string(&path)?;
-        let mut lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+        let trailing_newline = text.ends_with('\n');
+        let crlf = text.contains("\r\n");
+        let mut lines: Vec<Vec<char>> = text
+            .split('\n')
+            .map(|l| {
+                let l = l.strip_suffix('\r').unwrap_or(l);
+                l.chars().collect()
+            })
+            .collect();
         // A trailing newline represents the end of the last line, not an extra empty line.
-        if text.ends_with('\n') && lines.len() > 1 {
+        if trailing_newline && lines.len() > 1 {
             lines.pop();
         }
         if lines.is_empty() {
@@ -59,6 +75,8 @@ impl Buffer {
             path: Some(path),
             modified: false,
             language: "text".to_string(),
+            trailing_newline,
+            crlf,
         })
     }
 
@@ -190,6 +208,22 @@ impl Buffer {
             .unwrap_or_default()
     }
 
+    /// Joins the lines with the file's original line ending and restores its
+    /// trailing newline, so opening and saving an untouched file is a no-op.
+    pub fn serialize(&self) -> String {
+        let newline = if self.crlf { "\r\n" } else { "\n" };
+        let mut text = self
+            .lines
+            .iter()
+            .map(|line| line.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join(newline);
+        if self.trailing_newline {
+            text.push_str(newline);
+        }
+        text
+    }
+
     pub fn save(&mut self) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else {
             return Err(std::io::Error::new(
@@ -197,22 +231,18 @@ impl Buffer {
                 "no file name",
             ));
         };
-        let mut text = self.lines.iter().fold(String::new(), |mut acc, line| {
-            acc.extend(line.iter());
-            acc.push('\n');
-            acc
-        });
-        if text.ends_with('\n') {
-            text.pop();
-        }
-        fs::write(path, text)?;
+        fs::write(&path, self.serialize())?;
+        self.path = Some(path);
         self.modified = false;
         Ok(())
     }
 
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> std::io::Result<()> {
-        self.path = Some(path.as_ref().to_path_buf());
-        self.save()
+        let path = path.as_ref().to_path_buf();
+        fs::write(&path, self.serialize())?;
+        self.path = Some(path);
+        self.modified = false;
+        Ok(())
     }
 }
 
@@ -246,5 +276,40 @@ mod tests {
         let mut b = Buffer::new();
         b.insert_str(Pos::new(0, 0), "abcdef");
         assert_eq!(b.text_between(Pos::new(0, 1), Pos::new(0, 4)), "bcd");
+    }
+
+    fn roundtrip(original: &str) -> String {
+        let path = std::env::temp_dir().join(format!(
+            "zanno-roundtrip-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(&path, original).unwrap();
+        let mut b = Buffer::open(&path).unwrap();
+        b.save().unwrap();
+        let result = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        result
+    }
+
+    #[test]
+    fn save_preserves_trailing_newline() {
+        assert_eq!(roundtrip("alpha\nbeta\n"), "alpha\nbeta\n");
+        assert_eq!(roundtrip("alpha\nbeta"), "alpha\nbeta");
+        assert_eq!(roundtrip("\n"), "\n");
+        assert_eq!(roundtrip(""), "");
+    }
+
+    #[test]
+    fn save_preserves_crlf() {
+        assert_eq!(roundtrip("alpha\r\nbeta\r\n"), "alpha\r\nbeta\r\n");
+        let mut b = Buffer::new();
+        b.insert_str(Pos::new(0, 0), "a\nb");
+        b.crlf = true;
+        b.trailing_newline = true;
+        assert_eq!(b.serialize(), "a\r\nb\r\n");
     }
 }

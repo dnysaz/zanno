@@ -6,7 +6,8 @@ set -eu
 REPO="dnysaz/zanno"
 BASE_URL="${ZANNO_BASE_URL:-https://github.com/$REPO}"
 VERSION="${ZANNO_VERSION:-latest}"
-INSTALL_DIR="${ZANNO_INSTALL_DIR:-$HOME/.cargo/bin}"
+CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
+INSTALL_DIR="${ZANNO_INSTALL_DIR:-$CARGO_BIN}"
 ALIAS="zn"
 
 say() { printf '%s\n' "$*"; }
@@ -42,7 +43,10 @@ if [ -n "$script_dir" ] && [ -f "$script_dir/Cargo.toml" ] &&
   say "Building zanno from local source..."
   command -v cargo >/dev/null 2>&1 || fail "cargo is required to build from source"
   (cd "$script_dir" && cargo install --path . --force)
-  installed_bin=$(command -v zanno || printf '%s' "$HOME/.cargo/bin/zanno")
+  installed_bin="$CARGO_BIN/zanno"
+  if [ ! -x "$installed_bin" ]; then
+    installed_bin=$(command -v zanno || printf '%s' "$CARGO_BIN/zanno")
+  fi
   mkdir -p "$INSTALL_DIR"
   if [ "$INSTALL_DIR" != "$(dirname "$installed_bin")" ] && [ -x "$installed_bin" ]; then
     install -m 755 "$installed_bin" "$INSTALL_DIR/zanno"
@@ -99,8 +103,8 @@ Falling back to building from source with cargo..."
     fail "no prebuilt binary and cargo is not installed. Install Rust from https://rustup.rs"
   cargo install --git "https://github.com/$REPO.git" --force
   mkdir -p "$INSTALL_DIR"
-  if [ -x "$HOME/.cargo/bin/zanno" ]; then
-    install -m 755 "$HOME/.cargo/bin/zanno" "$INSTALL_DIR/zanno"
+  if [ -x "$CARGO_BIN/zanno" ]; then
+    install -m 755 "$CARGO_BIN/zanno" "$INSTALL_DIR/zanno"
   fi
   ln -sf "$INSTALL_DIR/zanno" "$INSTALL_DIR/$ALIAS"
 fi

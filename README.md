@@ -3,7 +3,7 @@
 A tiny, terminal-first text editor with mouse selection, clipboard support and
 VSCode-like syntax colors. Think "nano, but with a mouse and colors".
 
-Release binary on macOS is about **430 KB** — no Electron, no GUI toolkit, no
+Release binary on macOS is about **445 KB** — no Electron, no GUI toolkit, no
 runtime beyond the terminal.
 
 ## Features
@@ -14,7 +14,7 @@ runtime beyond the terminal.
 - Terminal-native paste (bracketed paste) — the terminal's own `Cmd/Ctrl+V` just works
 - VSCode Dark+/Light+ inspired colors for Rust, Python, JS/TS, Go, C/C++, Java,
   JSON, Markdown, shell, YAML, TOML, HTML/CSS, SQL, Ruby, Swift and Kotlin
-- Find with live search and find-and-replace, both in scrollable modals
+- Find with live search and find-and-replace in modals, with match navigation by keyboard or wheel (F1 help is scrollable)
 - Character count on the right side of the status bar
 - Line numbers, status bar, undo/redo, auto-indent, prompt-based open/save
 - Shift+arrow selection, PageUp/PageDown, Ctrl+Home/End
@@ -38,7 +38,7 @@ source with `cargo install --git https://github.com/dnysaz/zanno`.
 Useful overrides:
 
 ```bash
-ZANNO_VERSION=v0.1.0 sh install.sh              # pin a version
+ZANNO_VERSION=v0.1.1 sh install.sh              # pin a version
 ZANNO_INSTALL_DIR=/usr/local/bin sh install.sh  # change destination
 ```
 
@@ -75,7 +75,7 @@ Prebuilt archives for Linux x86_64, macOS arm64 and Windows x86_64 are attached
 to every version tag by `.github/workflows/release.yml`. Each archive contains
 both `zanno` and `zn`, and a `checksums.txt` file is published alongside them.
 Browse or download them directly at
-https://github.com/dnysaz/zanno/releases (latest: `v0.1.0`).
+https://github.com/dnysaz/zanno/releases (latest: `v0.1.1`).
 
 ## Usage
 

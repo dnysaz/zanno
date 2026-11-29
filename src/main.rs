@@ -39,7 +39,7 @@ KEYS:
     Ctrl/Cmd+Q          Quit (press twice if unsaved)
     Click / drag        Place cursor / select text
     Scroll wheel        Scroll, or move between matches in the find modal
-    PageUp / PageDown   Scroll a page
+    PageUp / PageDown   Move a page up / down
     Shift+arrows        Extend selection
     F1                  Show help modal (with the MIT license)
     F2 / F3             Replace one / replace all in the find-replace modal
@@ -92,6 +92,11 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if theme_name != "dark" && theme_name != "light" {
+        eprintln!("zanno: unknown theme '{theme_name}' (dark or light)");
+        std::process::exit(2);
     }
 
     let options = Options {

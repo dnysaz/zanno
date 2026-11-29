@@ -3,7 +3,8 @@ $ErrorActionPreference = "Stop"
 $Repo = "dnysaz/zanno"
 $Base = if ($env:ZANNO_BASE_URL) { $env:ZANNO_BASE_URL } else { "https://github.com/$Repo" }
 $Version = if ($env:ZANNO_VERSION) { $env:ZANNO_VERSION } else { "latest" }
-$InstallDir = if ($env:ZANNO_INSTALL_DIR) { $env:ZANNO_INSTALL_DIR } else { Join-Path $env:USERPROFILE ".cargo\bin" }
+$CargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME "bin" } else { Join-Path $env:USERPROFILE ".cargo\bin" }
+$InstallDir = if ($env:ZANNO_INSTALL_DIR) { $env:ZANNO_INSTALL_DIR } else { $CargoBin }
 
 function Show-Finish {
   $zanno = Join-Path $InstallDir "zanno.exe"
@@ -26,7 +27,7 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "Cargo.toml"))) {
   cargo install --path . --force
   Pop-Location
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-  Copy-Item -Force (Join-Path $env:USERPROFILE ".cargo\bin\zanno.exe") (Join-Path $InstallDir "zanno.exe")
+  Copy-Item -Force (Join-Path $CargoBin "zanno.exe") (Join-Path $InstallDir "zanno.exe")
   Copy-Item -Force (Join-Path $InstallDir "zanno.exe") (Join-Path $InstallDir "zn.exe")
   Show-Finish
   exit 0
@@ -55,7 +56,7 @@ try {
     Write-Host "No prebuilt binary found. Falling back to building from source with cargo..."
     cargo install --git "https://github.com/$Repo.git" --force
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Copy-Item -Force (Join-Path $env:USERPROFILE ".cargo\bin\zanno.exe") (Join-Path $InstallDir "zanno.exe")
+    Copy-Item -Force (Join-Path $CargoBin "zanno.exe") (Join-Path $InstallDir "zanno.exe")
     Copy-Item -Force (Join-Path $InstallDir "zanno.exe") (Join-Path $InstallDir "zn.exe")
   }
   Show-Finish
