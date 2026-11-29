@@ -24,11 +24,35 @@ runtime beyond the terminal.
 
 ## Install
 
-### macOS / Linux
+### One-liner (macOS / Linux)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dnysaz/zanno/main/install.sh | sh
+```
+
+This downloads the prebuilt binary for your OS/architecture from the latest
+GitHub release and installs `zanno` plus the `zn` alias into `~/.cargo/bin`.
+If no prebuilt binary matches your platform, it falls back to building from
+source with `cargo install --git https://github.com/dnysaz/zanno`.
+
+Useful overrides:
+
+```bash
+ZANNO_VERSION=v0.1.0 sh install.sh              # pin a version
+ZANNO_INSTALL_DIR=/usr/local/bin sh install.sh  # change destination
+```
+
+### One-liner (Windows PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/dnysaz/zanno/main/install.ps1 | iex
+```
+
+### From a local checkout
 
 ```bash
 cd zanno
-./install.sh
+./install.sh        # or: .\install.ps1 on Windows
 ```
 
 or directly:
@@ -40,14 +64,6 @@ cargo install --path . --force
 Cargo puts the binary in `~/.cargo/bin`. If `zanno` is not found, add that
 directory to your `PATH`.
 
-### Windows (PowerShell)
-
-```powershell
-.\install.ps1
-```
-
-Then make sure `%USERPROFILE%\.cargo\bin` is in your `PATH`.
-
 ### From source / custom target
 
 ```bash
@@ -55,8 +71,9 @@ cargo build --release
 ./target/release/zanno --help
 ```
 
-Prebuilt binaries for Linux x86_64, macOS arm64 and Windows x86_64 are produced
-by `.github/workflows/release.yml` on version tags.
+Prebuilt archives for Linux x86_64, macOS arm64 and Windows x86_64 are attached
+to every version tag by `.github/workflows/release.yml`. Each archive contains
+both `zanno` and `zn`, and a `checksums.txt` file is published alongside them.
 
 ## Usage
 
