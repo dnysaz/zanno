@@ -264,7 +264,7 @@ fn replace_windows(new_bin: &Path, target: &Path, _staged: &Path) -> Result<(), 
     Ok(())
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(unix))]
 fn replace_unix(_new_bin: &Path, _target: &Path, _staged: &Path) -> Result<(), String> {
     Err("unsupported platform".to_string())
 }
