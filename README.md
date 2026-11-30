@@ -20,6 +20,7 @@ runtime beyond the terminal.
 - Shift+arrow selection, PageUp/PageDown, Ctrl+Home/End
 - Automatic color-depth detection, with a 256-color fallback for older macOS Terminal.app
 - Short `zn` alias — run `zn notes.txt` instead of `zanno notes.txt`
+- Self-update: `zanno update` / `zn update` downloads the latest release in place
 - No config file, no plugins, no dependencies at runtime other than the binary
 
 ## Install
@@ -38,7 +39,7 @@ source with `cargo install --git https://github.com/dnysaz/zanno`.
 Useful overrides:
 
 ```bash
-ZANNO_VERSION=v0.1.2 sh install.sh              # pin a version
+ZANNO_VERSION=v0.1.3 sh install.sh              # pin a version
 ZANNO_INSTALL_DIR=/usr/local/bin sh install.sh  # change destination
 ```
 
@@ -75,7 +76,7 @@ Prebuilt archives for Linux x86_64, macOS arm64 and Windows x86_64 are attached
 to every version tag by `.github/workflows/release.yml`. Each archive contains
 both `zanno` and `zn`, and a `checksums.txt` file is published alongside them.
 Browse or download them directly at
-https://github.com/dnysaz/zanno/releases (latest: `v0.1.2`).
+https://github.com/dnysaz/zanno/releases (latest: `v0.1.3`).
 
 ## Usage
 
@@ -85,7 +86,12 @@ zanno notes.txt           # open a file
 zn notes.txt              # same thing, short alias
 zanno --theme light       # VSCode Light+ palette
 zanno --no-mouse          # disable mouse capture (some SSH setups)
+zanno update              # update zanno to the latest release (also: zn update)
 ```
+
+`zanno update` checks GitHub, downloads the matching prebuilt archive and
+replaces the running binary (and the `zn` alias) in place. Restart zanno
+afterwards to use the new version. `curl`/`wget` is needed on macOS/Linux.
 
 `zn` is a symlink created by `install.sh` (or a copied `zn.exe` on Windows), so
 both names run exactly the same binary.

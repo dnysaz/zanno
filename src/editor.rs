@@ -83,6 +83,8 @@ pub struct Editor {
     help: Option<HelpModal>,
     find: Option<FindModal>,
     highlight_cache: Option<HighlightCache>,
+    /// The last frame sent to the terminal, one byte string per screen row.
+    frame_rows: Vec<Vec<u8>>,
     quit_armed: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -123,6 +125,7 @@ impl Editor {
             help: None,
             find: None,
             highlight_cache: None,
+            frame_rows: Vec::new(),
             quit_armed: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1040,6 +1043,7 @@ impl Editor {
 
     fn render(&mut self) -> io::Result<()> {
         let (width, height) = terminal::size().unwrap_or((self.width, self.height));
+        let resized = width != self.width || height != self.height;
         self.width = width;
         self.height = height;
 
@@ -1076,95 +1080,96 @@ impl Editor {
         let view_height = self.view_height();
         let tab_width = self.tab_width;
         let theme = self.theme;
-        // Build the whole frame in memory and write it in one go. Writing
-        // straight to a line-buffered stdout can flush halfway through a
-        // frame, leaving the cleared screen visible for a moment.
-        let mut frame = Vec::new();
-        let stdout = &mut frame;
-
-        queue!(
-            stdout,
-            MoveTo(0, 0),
-            SetBackgroundColor(theme.bg),
-            SetForegroundColor(theme.fg),
-            Clear(ClearType::All)
-        )?;
-
+        // Build one byte string per screen row. Only rows that actually change
+        // are sent to the terminal; clearing the whole screen on every frame is
+        // what makes scrolling flicker in some terminals.
+        let mut rows: Vec<Vec<u8>> = Vec::with_capacity(height as usize);
         for row in 0..view_height {
-            let y = top + row;
-            if y >= lines.len() {
-                break;
-            }
+            let mut out = Vec::new();
             queue!(
-                stdout,
+                out,
                 MoveTo(0, row as u16),
                 SetForegroundColor(theme.line_number),
-                SetBackgroundColor(theme.bg),
-                Print(format!("{:>width$} │ ", y + 1, width = digits))
+                SetBackgroundColor(theme.bg)
             )?;
 
-            let chars = &lines[y];
-            let text: String = chars.iter().collect();
-            let spans = highlight::spans(&text, &lang, &mut states[y].clone());
-            let kinds = kinds_for_line(&spans, chars.len());
-            let selected_range = selection_range(selection, y, chars.len());
+            let y = top + row;
+            let mut used = 0usize;
+            if y < lines.len() {
+                queue!(
+                    out,
+                    Print(format!("{:>width$} │ ", y + 1, width = digits))
+                )?;
+                used = gutter;
 
-            // 0 = normal, 1 = find result, 2 = active find result, 3 = selection.
-            let mut flags = vec![0u8; chars.len()];
-            if let Some((start, end)) = selected_range {
-                for flag in flags[start.min(chars.len())..end.min(chars.len())].iter_mut() {
-                    *flag = 3;
+                let chars = &lines[y];
+                let text: String = chars.iter().collect();
+                let spans = highlight::spans(&text, &lang, &mut states[y].clone());
+                let kinds = kinds_for_line(&spans, chars.len());
+                let selected_range = selection_range(selection, y, chars.len());
+
+                // 0 = normal, 1 = find result, 2 = active find result, 3 = selection.
+                let mut flags = vec![0u8; chars.len()];
+                if let Some((start, end)) = selected_range {
+                    for flag in flags[start.min(chars.len())..end.min(chars.len())].iter_mut() {
+                        *flag = 3;
+                    }
                 }
-            }
-            for (index, (start, end)) in matches.iter().enumerate() {
-                if start.y != y {
-                    continue;
+                for (index, (start, end)) in matches.iter().enumerate() {
+                    if start.y != y {
+                        continue;
+                    }
+                    let flag = if index == current_match { 2 } else { 1 };
+                    let from = start.x.min(chars.len());
+                    let to = end.x.min(chars.len());
+                    for value in flags[from..to].iter_mut() {
+                        *value = (*value).max(flag);
+                    }
                 }
-                let flag = if index == current_match { 2 } else { 1 };
-                let from = start.x.min(chars.len());
-                let to = end.x.min(chars.len());
-                for value in flags[from..to].iter_mut() {
-                    *value = (*value).max(flag);
+
+                let mut segment = String::new();
+                let mut segment_kind = Kind::Plain;
+                let mut segment_flag = 0u8;
+                for (i, ch) in chars.iter().enumerate() {
+                    let kind = kinds[i];
+                    let flag = flags[i];
+                    if segment.is_empty() {
+                        segment_kind = kind;
+                        segment_flag = flag;
+                    } else if kind != segment_kind || flag != segment_flag {
+                        used += display_width(&segment, tab_width);
+                        write_segment(&mut out, &segment, segment_kind, segment_flag, theme)?;
+                        segment.clear();
+                        segment_kind = kind;
+                        segment_flag = flag;
+                    }
+                    if *ch == '\t' {
+                        let spaces = tab_width - (i % tab_width);
+                        segment.push_str(&" ".repeat(spaces));
+                    } else {
+                        segment.push(*ch);
+                    }
+                }
+                if !segment.is_empty() {
+                    used += display_width(&segment, tab_width);
+                    write_segment(&mut out, &segment, segment_kind, segment_flag, theme)?;
                 }
             }
 
-            let mut segment = String::new();
-            let mut segment_kind = Kind::Plain;
-            let mut segment_flag = 0u8;
-            for (i, ch) in chars.iter().enumerate() {
-                let kind = kinds[i];
-                let flag = flags[i];
-                if segment.is_empty() {
-                    segment_kind = kind;
-                    segment_flag = flag;
-                } else if kind != segment_kind || flag != segment_flag {
-                    write_segment(stdout, &segment, segment_kind, segment_flag, theme)?;
-                    segment.clear();
-                    segment_kind = kind;
-                    segment_flag = flag;
-                }
-                if *ch == '\t' {
-                    let spaces = tab_width - (i % tab_width);
-                    segment.push_str(&" ".repeat(spaces));
-                } else {
-                    segment.push(*ch);
-                }
-            }
-            if !segment.is_empty() {
-                write_segment(stdout, &segment, segment_kind, segment_flag, theme)?;
-            }
-            queue!(stdout, ResetColor)?;
+            // Erase anything left over from a previously longer line.
+            let pad = (width as usize).saturating_sub(used);
+            queue!(
+                out,
+                SetForegroundColor(theme.fg),
+                SetBackgroundColor(theme.bg),
+                Print(" ".repeat(pad)),
+                ResetColor
+            )?;
+            rows.push(out);
         }
 
         // Message / prompt line.
         let message_row = height.saturating_sub(2);
-        queue!(
-            stdout,
-            MoveTo(0, message_row),
-            SetBackgroundColor(theme.message_bg),
-            SetForegroundColor(theme.message_fg),
-            Print(" ".repeat(width as usize))
-        )?;
         let message_text = match &self.prompt {
             Some(prompt) => format!("{}{}▌", prompt.label, prompt.input),
             None => match &self.message {
@@ -1172,11 +1177,21 @@ impl Editor {
                 None => " Ctrl+S save · Ctrl+O open · Ctrl+A all · Ctrl+C/V copy/paste · Ctrl+Q quit · F1 help".to_string(),
             },
         };
+        let mut out = Vec::new();
         queue!(
-            stdout,
+            out,
             MoveTo(0, message_row),
-            Print(truncate(&message_text, width.saturating_sub(1) as usize))
+            SetBackgroundColor(theme.message_bg),
+            SetForegroundColor(theme.message_fg),
+            Print(" ".repeat(width as usize))
         )?;
+        queue!(
+            out,
+            MoveTo(0, message_row),
+            Print(truncate(&message_text, width.saturating_sub(1) as usize)),
+            ResetColor
+        )?;
+        rows.push(out);
 
         // Status bar.
         let status_row = height.saturating_sub(1);
@@ -1199,22 +1214,54 @@ impl Editor {
         let gap = (width as usize)
             .saturating_sub(display_width(&left, tab_width) + display_width(&right, tab_width));
         let status = format!("{left}{}{right}", " ".repeat(gap));
+        let mut out = Vec::new();
         queue!(
-            stdout,
+            out,
             MoveTo(0, status_row),
             SetBackgroundColor(theme.status_bg),
             SetForegroundColor(theme.status_fg),
-            Print(truncate(&status, width as usize))
+            Print(truncate(&status, width as usize)),
+            ResetColor
         )?;
+        rows.push(out);
+
+        // Only repaint rows that differ. A modal covers arbitrary rows, so it
+        // still uses the full-clear path and invalidates the cache afterwards.
+        let full_redraw = resized
+            || self.frame_rows.is_empty()
+            || self.frame_rows.len() != rows.len()
+            || self.help.is_some()
+            || self.find.is_some();
+        let mut frame = Vec::new();
+        if full_redraw {
+            queue!(
+                frame,
+                MoveTo(0, 0),
+                SetBackgroundColor(theme.bg),
+                SetForegroundColor(theme.fg),
+                Clear(ClearType::All)
+            )?;
+            for row in &rows {
+                frame.extend_from_slice(row);
+            }
+        } else {
+            for (i, row) in rows.iter().enumerate() {
+                if self.frame_rows[i] != *row {
+                    frame.extend_from_slice(row);
+                }
+            }
+        }
 
         if let Some(help) = &self.help {
-            render_help(stdout, help, theme, width, height)?;
-            queue!(stdout, MoveTo(0, height.saturating_sub(1)), ResetColor)?;
+            render_help(&mut frame, help, theme, width, height)?;
+            queue!(frame, MoveTo(0, height.saturating_sub(1)), ResetColor)?;
+            self.frame_rows.clear();
         } else if let Some(find) = &self.find {
-            render_find(stdout, find, theme, width, height, matches.len())?;
-            queue!(stdout, MoveTo(0, height.saturating_sub(1)), ResetColor)?;
+            render_find(&mut frame, find, theme, width, height, matches.len())?;
+            queue!(frame, MoveTo(0, height.saturating_sub(1)), ResetColor)?;
+            self.frame_rows.clear();
         } else {
-            // Real cursor position.
+            // Real cursor position is deliberately not part of the cached rows.
             let line = &lines[cursor.y.min(lines.len() - 1)];
             let prefix: String = line[..cursor.x.min(line.len())].iter().collect();
             let cursor_col =
@@ -1224,10 +1271,11 @@ impl Editor {
                 .saturating_sub(top)
                 .min(view_height.saturating_sub(1));
             queue!(
-                stdout,
+                frame,
                 MoveTo(cursor_col as u16, cursor_row as u16),
                 ResetColor
             )?;
+            self.frame_rows = rows;
         }
 
         self.stdout.write_all(&frame)?;

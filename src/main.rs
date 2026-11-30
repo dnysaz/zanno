@@ -4,6 +4,7 @@ mod color;
 mod editor;
 mod highlight;
 mod theme;
+mod update;
 
 use editor::{Editor, Options};
 use std::env;
@@ -19,6 +20,7 @@ USAGE:
 OPTIONS:
     --no-mouse          Disable terminal mouse capture (useful over some SSH setups)
     --theme <NAME>      dark (default) or light
+    update              Update zanno to the latest release
     -h, --help          Show this help
     -V, --version       Show version
 
@@ -54,6 +56,14 @@ fn main() {
     let mut mouse = true;
     let mut theme_name = "dark".to_string();
     let mut i = 0;
+
+    if args.first().is_some_and(|arg| arg == "update" || arg == "--update") {
+        if let Err(err) = update::run() {
+            eprintln!("zanno: update failed: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     while i < args.len() {
         match args[i].as_str() {
