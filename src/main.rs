@@ -51,8 +51,8 @@ KEYS:
 
 Terminal-native paste (the terminal's own Cmd/Ctrl+V) also works via bracketed paste.
 The character count is shown at the bottom right of the status bar.
-Long lines wrap automatically to the next screen row instead of being clipped.
-In the image viewer, press q or Esc (or Ctrl+C) to return to the shell.
+Long lines wrap on whole words with a right margin instead of being clipped.
+The image viewer fills the terminal, letterboxing dark bars when needed; press q or Esc (or Ctrl+C) to return.
 ";
 
 fn main() {

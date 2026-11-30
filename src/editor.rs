@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 const MESSAGE_SECONDS: u64 = 3;
 const MAX_UNDO: usize = 200;
+/// Blank columns kept on the right so wrapped text does not touch the edge.
+const WRAP_MARGIN: usize = 2;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -1069,7 +1071,13 @@ impl Editor {
             return;
         }
         let gutter = self.gutter_width();
-        self.wrap = build_wrap(&self.buffer.lines, self.width, self.tab_width, gutter);
+        self.wrap = build_wrap(
+            &self.buffer.lines,
+            self.width,
+            self.tab_width,
+            gutter,
+            WRAP_MARGIN,
+        );
         self.wrap_key = key;
     }
 
@@ -1719,7 +1727,7 @@ fn help_lines() -> Vec<String> {
         "  Ctrl/Cmd+Z        Undo (Ctrl/Cmd+Shift+Z to redo)".to_string(),
         "  Ctrl/Cmd+Q        Quit (asks to save when there are unsaved changes)".to_string(),
         "  Enter             New line with automatic indentation".to_string(),
-        "  Long lines        Wrap to the next screen row automatically".to_string(),
+        "  Long lines        Wrap on whole words with a right margin".to_string(),
         "  Tab               Insert spaces".to_string(),
         "  Backspace/Delete  Delete backwards / forwards".to_string(),
         "  Shift+arrows      Extend the selection".to_string(),
@@ -1858,23 +1866,43 @@ fn char_width(ch: char, col: usize, tab_width: usize) -> usize {
     }
 }
 
-fn build_wrap(lines: &[Vec<char>], width: u16, tab_width: usize, gutter: usize) -> WrapModel {
-    let text_cols = (width as usize).saturating_sub(gutter).max(1);
+fn build_wrap(
+    lines: &[Vec<char>],
+    width: u16,
+    tab_width: usize,
+    gutter: usize,
+    margin: usize,
+) -> WrapModel {
+    let text_cols = (width as usize).saturating_sub(gutter + margin).max(1);
     let mut rows = Vec::new();
     let mut line_rows = Vec::with_capacity(lines.len());
     for (y, chars) in lines.iter().enumerate() {
         let first = rows.len();
         let mut start = 0usize;
         let mut col = 0usize;
+        let mut last_break: Option<usize> = None;
         for (i, &ch) in chars.iter().enumerate() {
-            let mut width = char_width(ch, col, tab_width);
+            let width = char_width(ch, col, tab_width);
             if col + width > text_cols && i > start {
-                rows.push(VisualRow { y, start, end: i });
-                start = i;
+                // Break after the last whitespace so a word is never cut in
+                // half. A single word longer than the row still has to split.
+                let end = last_break.filter(|&at| at > start).unwrap_or(i);
+                rows.push(VisualRow { y, start, end });
+                start = end;
                 col = 0;
-                width = char_width(ch, col, tab_width);
+                last_break = None;
+                for j in start..=i {
+                    col += char_width(chars[j], col, tab_width);
+                    if chars[j].is_whitespace() {
+                        last_break = Some(j + 1);
+                    }
+                }
+            } else {
+                col += width;
+                if ch.is_whitespace() {
+                    last_break = Some(i + 1);
+                }
             }
-            col += width;
         }
         rows.push(VisualRow {
             y,

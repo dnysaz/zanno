@@ -7,7 +7,7 @@
 
 use crate::color::{self, Depth};
 use crate::theme::Theme;
-use crossterm::cursor::MoveTo;
+use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
@@ -53,7 +53,6 @@ pub fn run(path: PathBuf, mouse: bool, theme_name: &str) -> io::Result<()> {
 }
 
 struct ImageViewer {
-    path: PathBuf,
     image: DynamicImage,
     stdout: Stdout,
     width: u16,
@@ -93,7 +92,6 @@ impl ImageViewer {
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let depth = color::depth();
         Ok(Self {
-            path,
             image,
             stdout: io::stdout(),
             width,
@@ -117,7 +115,7 @@ impl ImageViewer {
 
     fn setup(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
-        execute!(self.stdout, EnterAlternateScreen)?;
+        execute!(self.stdout, EnterAlternateScreen, Hide)?;
         execute!(self.stdout, Print("\x1b[?7l"))?;
         if self.mouse {
             execute!(self.stdout, event::EnableMouseCapture)?;
@@ -140,6 +138,7 @@ impl ImageViewer {
             self.stdout,
             Print("\x1b[?7h"),
             LeaveAlternateScreen,
+            Show,
             ResetColor
         );
         let _ = terminal::disable_raw_mode();
@@ -182,7 +181,7 @@ impl ImageViewer {
         self.image_key = (width, height);
 
         let cols = width as usize;
-        let rows = height.saturating_sub(1) as usize; // last row is the status bar
+        let rows = height as usize; // the image uses the whole terminal
         let mut result = vec![Vec::new(); rows];
         if cols == 0 || rows == 0 {
             self.image_rows = result;
@@ -190,12 +189,17 @@ impl ImageViewer {
         }
 
         let (source_w, source_h) = self.image.dimensions();
-        let scale = (cols as f64 / source_w as f64).min(rows as f64 * 2.0 / source_h as f64);
+        // Never upscale: one cell already carries two pixel rows, so blowing a
+        // small image up would only make it blocky. Downscale with a sharp
+        // filter instead.
+        let scale = (cols as f64 / source_w as f64)
+            .min(rows as f64 * 2.0 / source_h as f64)
+            .min(1.0);
         let cell_w = ((source_w as f64 * scale).round() as usize).clamp(1, cols);
         let cell_h = ((source_h as f64 * scale / 2.0).round() as usize).clamp(1, rows);
         let thumb = self
             .image
-            .resize_exact(cell_w as u32, (cell_h * 2) as u32, FilterType::Triangle)
+            .resize_exact(cell_w as u32, (cell_h * 2) as u32, FilterType::Lanczos3)
             .to_rgba8();
         let left = (cols - cell_w) / 2;
         let top = (rows - cell_h) / 2;
@@ -281,32 +285,6 @@ impl ImageViewer {
         self.image_rows = result;
     }
 
-    fn status_row(&self, width: u16, height: u16) -> Vec<u8> {
-        use unicode_width::UnicodeWidthStr;
-
-        let name = self
-            .path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("image");
-        let (w, h) = self.image.dimensions();
-        let left = format!(" ZANNO  {name}  {w}x{h} px  [image]");
-        let right = " q / Esc  close ";
-        let gap = (width as usize).saturating_sub(left.width() + right.width());
-        let status = format!("{left}{}{right}", " ".repeat(gap));
-        let status: String = status.chars().take(width as usize).collect();
-        let mut out = Vec::new();
-        let _ = queue!(
-            out,
-            MoveTo(0, height.saturating_sub(1)),
-            SetBackgroundColor(self.theme.status_bg),
-            SetForegroundColor(self.theme.status_fg),
-            Print(status),
-            ResetColor
-        );
-        out
-    }
-
     fn render(&mut self) -> io::Result<()> {
         let (width, height) = terminal::size().unwrap_or((self.width, self.height));
         let resized = width != self.width || height != self.height;
@@ -314,8 +292,7 @@ impl ImageViewer {
         self.height = height;
 
         self.build_image_rows(width, height);
-        let mut rows = self.image_rows.clone();
-        rows.push(self.status_row(width, height));
+        let rows = self.image_rows.clone();
 
         let mut frame = Vec::new();
         if resized || self.frame_rows.len() != rows.len() {
@@ -329,7 +306,7 @@ impl ImageViewer {
                 }
             }
         }
-        let _ = queue!(frame, MoveTo(0, height.saturating_sub(1)), ResetColor);
+        let _ = queue!(frame, ResetColor);
         self.stdout.write_all(&frame)?;
         self.stdout.flush()?;
         self.frame_rows = rows;
