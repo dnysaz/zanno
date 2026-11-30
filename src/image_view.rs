@@ -21,6 +21,8 @@ use std::time::Duration;
 
 const HALF_BLOCK: char = '▀';
 const RAMP: &[u8] = b" .:-=+*#%@";
+/// 4x4 ordered dithering softens banding when only 256 (or 16) colors exist.
+const BAYER_4X4: [i16; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -113,10 +115,10 @@ impl ImageViewer {
             theme: Theme::named(theme_name).adapted(depth),
             depth,
             mouse,
-            mode: ViewMode::Actual,
+            mode: ViewMode::Fit,
             offset: (0, 0),
             image_rows: Vec::new(),
-            image_key: (0, 0, ViewMode::Actual, 0, 0),
+            image_key: (0, 0, ViewMode::Fit, 0, 0),
             frame_rows: Vec::new(),
             done: false,
         })
@@ -396,19 +398,24 @@ impl ImageViewer {
     }
 
     fn pixel_color(&self, pixels: &RgbaImage, x: u32, y: u32) -> Color {
-        if x < pixels.width() && y < pixels.height() {
-            let pixel = pixels.get_pixel(x, y);
-            color::adapt(
-                Color::Rgb {
-                    r: pixel[0],
-                    g: pixel[1],
-                    b: pixel[2],
-                },
-                self.depth,
-            )
-        } else {
-            self.theme.bg
+        if x >= pixels.width() || y >= pixels.height() {
+            return self.theme.bg;
         }
+        let pixel = pixels.get_pixel(x, y);
+        let mut rgb = Color::Rgb {
+            r: pixel[0],
+            g: pixel[1],
+            b: pixel[2],
+        };
+        if matches!(self.depth, Depth::Indexed256 | Depth::Basic) {
+            let bias = BAYER_4X4[(y as usize % 4) * 4 + x as usize % 4] - 8;
+            rgb = Color::Rgb {
+                r: (pixel[0] as i16 + bias * 2).clamp(0, 255) as u8,
+                g: (pixel[1] as i16 + bias * 2).clamp(0, 255) as u8,
+                b: (pixel[2] as i16 + bias * 2).clamp(0, 255) as u8,
+            };
+        }
+        color::adapt(rgb, self.depth)
     }
 
     fn pixel_lum(&self, pixels: &RgbaImage, x: u32, y: u32) -> usize {
