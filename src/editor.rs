@@ -1493,7 +1493,7 @@ fn push_wrapped_word(
 
 fn help_lines() -> Vec<String> {
     vec![
-        "ZANNO 0.1.1".to_string(),
+        format!("ZANNO {}", env!("CARGO_PKG_VERSION")),
         "A tiny terminal-first editor with mouse selection and VSCode-like colors.".to_string(),
         String::new(),
         "KEYBINDINGS".to_string(),
