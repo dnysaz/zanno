@@ -31,6 +31,9 @@ pub struct Buffer {
     pub trailing_newline: bool,
     /// Whether the file originally used Windows CRLF line endings.
     pub crlf: bool,
+    /// Bumped whenever text or language changes, so render caches know when
+    /// to recompute whole-file state such as syntax-highlight entry states.
+    pub revision: u64,
 }
 
 impl Default for Buffer {
@@ -48,6 +51,7 @@ impl Buffer {
             language: "text".to_string(),
             trailing_newline: false,
             crlf: false,
+            revision: 0,
         }
     }
 
@@ -77,7 +81,23 @@ impl Buffer {
             language: "text".to_string(),
             trailing_newline,
             crlf,
+            revision: 0,
         })
+    }
+
+    /// Marks the buffer as changed for anything caching derived state.
+    pub fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn set_lines(&mut self, lines: Vec<Vec<char>>) {
+        self.lines = lines;
+        self.touch();
+    }
+
+    pub fn set_language(&mut self, language: String) {
+        self.language = language;
+        self.touch();
     }
 
     pub fn display_name(&self) -> String {
@@ -158,6 +178,7 @@ impl Buffer {
         rebuilt.extend_from_slice(&self.lines[at.y + 1..]);
         self.lines = rebuilt;
         self.modified = true;
+        self.touch();
 
         if parts.len() == 1 {
             Pos::new(at.y, at.x + parts[0].chars().count())
@@ -183,6 +204,7 @@ impl Buffer {
             let to = b.x.min(line.len()).max(from);
             line.drain(from..to);
             self.modified = true;
+            self.touch();
             return Pos::new(a.y, from);
         }
 
@@ -194,6 +216,7 @@ impl Buffer {
             self.lines.push(Vec::new());
         }
         self.modified = true;
+        self.touch();
         Pos::new(a.y, a.x)
     }
 

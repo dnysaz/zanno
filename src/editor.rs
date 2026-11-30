@@ -41,6 +41,13 @@ struct HelpModal {
     scroll: usize,
 }
 
+/// Syntax-highlight entry states for every line. Recomputing them scans the
+/// whole file, so they are cached until the text, path or language changes.
+struct HighlightCache {
+    key: (Option<PathBuf>, String, u64),
+    states: Vec<highlight::State>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FindField {
     Query,
@@ -75,6 +82,7 @@ pub struct Editor {
     prompt: Option<Prompt>,
     help: Option<HelpModal>,
     find: Option<FindModal>,
+    highlight_cache: Option<HighlightCache>,
     quit_armed: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -99,7 +107,7 @@ impl Editor {
             None => Buffer::new(),
         };
         if options.path.is_some() {
-            buffer.language = highlight::language_for_path(options.path.as_deref());
+            buffer.set_language(highlight::language_for_path(options.path.as_deref()));
         }
         let mut editor = Self {
             buffer,
@@ -114,6 +122,7 @@ impl Editor {
             prompt: None,
             help: None,
             find: None,
+            highlight_cache: None,
             quit_armed: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -163,8 +172,13 @@ impl Editor {
         self.render()?;
         while !self.done {
             if event::poll(Duration::from_millis(200))? {
-                let event = event::read()?;
-                self.handle_event(event)?;
+                // A wheel tick arrives as a press+release pair, often in bursts.
+                // Handle the whole burst and repaint once instead of once per
+                // event; otherwise the same frame is cleared and redrawn twice.
+                while !self.done && event::poll(Duration::ZERO)? {
+                    let event = event::read()?;
+                    self.handle_event(event)?;
+                }
                 if !self.done {
                     self.render()?;
                 }
@@ -267,7 +281,7 @@ impl Editor {
                         'h' => self.open_find(true),
                         'n' => {
                             self.buffer = Buffer::new();
-                            self.buffer.language = "text".to_string();
+                            self.buffer.set_language("text".to_string());
                             self.cursor = Pos::default();
                             self.top = 0;
                             self.selection = None;
@@ -442,7 +456,7 @@ impl Editor {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
-        self.buffer.lines = snapshot.lines;
+        self.buffer.set_lines(snapshot.lines);
         self.cursor = self.buffer.clamp(snapshot.cursor);
         self.buffer.modified = snapshot.modified;
         self.selection = None;
@@ -598,7 +612,7 @@ impl Editor {
             return;
         }
         let path = PathBuf::from(path);
-        self.buffer.language = highlight::language_for_path(Some(&path));
+        self.buffer.set_language(highlight::language_for_path(Some(&path)));
         match self.buffer.save_as(path) {
             Ok(()) => self.set_message("Saved"),
             Err(err) => self.set_message(&format!("Save failed: {err}")),
@@ -615,7 +629,7 @@ impl Editor {
         match Buffer::open(&path) {
             Ok(buffer) => {
                 let mut buffer = buffer;
-                buffer.language = highlight::language_for_path(Some(&path));
+                buffer.set_language(highlight::language_for_path(Some(&path)));
                 self.buffer = buffer;
                 self.cursor = Pos::default();
                 self.top = 0;
@@ -1029,9 +1043,23 @@ impl Editor {
         self.width = width;
         self.height = height;
 
+        let key = (
+            self.buffer.path.clone(),
+            self.buffer.language.clone(),
+            self.buffer.revision,
+        );
+        if self
+            .highlight_cache
+            .as_ref()
+            .is_none_or(|cache| cache.key != key)
+        {
+            let states = highlight::entering_states(&self.buffer.lines, &self.buffer.language);
+            self.highlight_cache = Some(HighlightCache { key, states });
+        }
+        let states = &self.highlight_cache.as_ref().unwrap().states;
+
         let lines = &self.buffer.lines;
         let lang = self.buffer.language.clone();
-        let states = highlight::entering_states(lines, &lang);
         let selection = self.selection.map(|(a, b)| ordered(a, b));
         let find = self.find.as_ref();
         let matches = match find {
@@ -1048,7 +1076,11 @@ impl Editor {
         let view_height = self.view_height();
         let tab_width = self.tab_width;
         let theme = self.theme;
-        let stdout = &mut self.stdout;
+        // Build the whole frame in memory and write it in one go. Writing
+        // straight to a line-buffered stdout can flush halfway through a
+        // frame, leaving the cleared screen visible for a moment.
+        let mut frame = Vec::new();
+        let stdout = &mut frame;
 
         queue!(
             stdout,
@@ -1198,12 +1230,13 @@ impl Editor {
             )?;
         }
 
-        stdout.flush()
+        self.stdout.write_all(&frame)?;
+        self.stdout.flush()
     }
 }
 
 fn render_help(
-    stdout: &mut Stdout,
+    stdout: &mut impl Write,
     help: &HelpModal,
     theme: Theme,
     width: u16,
@@ -1281,7 +1314,7 @@ fn render_help(
 }
 
 fn render_find(
-    stdout: &mut Stdout,
+    stdout: &mut impl Write,
     find: &FindModal,
     theme: Theme,
     width: u16,
@@ -1545,7 +1578,7 @@ fn selection_range(selection: Option<(Pos, Pos)>, y: usize, len: usize) -> Optio
 }
 
 fn write_segment(
-    stdout: &mut Stdout,
+    stdout: &mut impl Write,
     text: &str,
     kind: Kind,
     flag: u8,
