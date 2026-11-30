@@ -52,7 +52,7 @@ KEYS:
 Terminal-native paste (the terminal's own Cmd/Ctrl+V) also works via bracketed paste.
 The character count is shown at the bottom right of the status bar.
 Long lines wrap on whole words with a right margin instead of being clipped.
-The image viewer fits the whole image by default; press 1 for native 1:1 pixels (arrows pan), and q or Esc (or Ctrl+C) to close.
+The image viewer uses native inline images in iTerm2, WezTerm, Kitty and Sixel terminals; Terminal.app falls back to colored blocks. Press 1 for 1:1, F to fit, q or Esc to close. Override with ZANNO_IMAGE_PROTOCOL=iterm2|kitty|sixel|block.
 ";
 
 fn main() {

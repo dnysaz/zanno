@@ -1,21 +1,25 @@
 //! A tiny inline image viewer.
 //!
-//! Terminals cannot display pixels directly, so images are drawn with the
-//! upper-half-block character: its foreground color is the top pixel and its
-//! background color is the pixel below. This works in Terminal.app too, where
-//! inline-image protocols (iTerm2, Kitty, Sixel) are not supported.
+//! Terminals that support a native graphics protocol (iTerm2, Kitty or Sixel)
+//! get the original image, at full quality. Terminals that do not — including
+//! Terminal.app — fall back to colored upper-half-block characters, where the
+//! foreground is the top pixel and the background is the pixel below.
 
 use crate::color::{self, Depth};
 use crate::theme::Theme;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
+use icy_sixel::{PixelAspectRatio, SixelImage};
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageReader, RgbaImage};
+use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, RgbaImage};
+use std::env;
 use std::fs;
-use std::io::{self, Read, Stdout, Write};
+use std::io::{self, Cursor, Read, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +27,10 @@ const HALF_BLOCK: char = '▀';
 const RAMP: &[u8] = b" .:-=+*#%@";
 /// 4x4 ordered dithering softens banding when only 256 (or 16) colors exist.
 const BAYER_4X4: [i16; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+/// Approximate cell size, used only to center and crop native images. The
+/// graphics protocols themselves keep the original pixels, so no detail is lost.
+const CELL_PIXELS_W: usize = 8;
+const CELL_PIXELS_H: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -30,6 +38,53 @@ enum ViewMode {
     Actual,
     /// Downscale the whole image to fit the terminal (loses fine detail).
     Fit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageProtocol {
+    ITerm2,
+    Kitty,
+    Sixel,
+    /// Text-only half-blocks, for Terminal.app and similar terminals.
+    HalfBlock,
+}
+
+fn detect_protocol() -> ImageProtocol {
+    if let Ok(value) = env::var("ZANNO_IMAGE_PROTOCOL") {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "iterm2" | "iterm" => return ImageProtocol::ITerm2,
+            "kitty" => return ImageProtocol::Kitty,
+            "sixel" => return ImageProtocol::Sixel,
+            "block" | "halfblock" | "half-block" | "none" => return ImageProtocol::HalfBlock,
+            _ => {}
+        }
+    }
+
+    let program = env::var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if program == "iterm.app" || program == "wezterm" {
+        return ImageProtocol::ITerm2;
+    }
+    if env::var_os("KITTY_WINDOW_ID").is_some() || matches!(program.as_str(), "kitty" | "ghostty") {
+        return ImageProtocol::Kitty;
+    }
+    let term = env::var("TERM").unwrap_or_default().to_ascii_lowercase();
+    if matches!(program.as_str(), "mintty" | "contour" | "foot")
+        || env::var_os("WT_SESSION").is_some()
+        || term.contains("sixel")
+    {
+        return ImageProtocol::Sixel;
+    }
+    ImageProtocol::HalfBlock
+}
+
+fn encode_png(image: &DynamicImage) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    Ok(bytes)
 }
 
 /// Decide whether a path should open in the image viewer instead of the editor.
@@ -65,6 +120,10 @@ pub fn run(path: PathBuf, mouse: bool, theme_name: &str) -> io::Result<()> {
 struct ImageViewer {
     image: DynamicImage,
     pixels: RgbaImage,
+    /// Lossless PNG of the decoded image, used by iTerm2/Kitty protocols.
+    png_bytes: Vec<u8>,
+    protocol: ImageProtocol,
+    protocol_key: (u16, u16, ViewMode, usize, usize),
     stdout: Stdout,
     width: u16,
     height: u16,
@@ -106,9 +165,14 @@ impl ImageViewer {
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let depth = color::depth();
         let pixels = image.to_rgba8();
+        let png_bytes = encode_png(&image)?;
+        let protocol = detect_protocol();
         Ok(Self {
             image,
             pixels,
+            png_bytes,
+            protocol,
+            protocol_key: (0, 0, ViewMode::Fit, 0, 0),
             stdout: io::stdout(),
             width,
             height,
@@ -151,6 +215,11 @@ impl ImageViewer {
     fn teardown(&mut self) {
         if self.mouse {
             let _ = execute!(self.stdout, event::DisableMouseCapture);
+        }
+        if self.protocol == ImageProtocol::Kitty {
+            // Delete every placement so images do not leak into the shell.
+            let _ = self.stdout.write_all(b"\x1b_Ga=D,d=A,q=2\x1b\\");
+            let _ = self.stdout.flush();
         }
         let _ = execute!(
             self.stdout,
@@ -428,10 +497,188 @@ impl ImageViewer {
 
     fn render(&mut self) -> io::Result<()> {
         let (width, height) = terminal::size().unwrap_or((self.width, self.height));
-        let resized = width != self.width || height != self.height;
         self.width = width;
         self.height = height;
+        match self.protocol {
+            ImageProtocol::HalfBlock => self.render_half_block(width, height),
+            _ => self.emit_protocol(width, height),
+        }
+    }
 
+    fn clear_for_protocol(&mut self) -> io::Result<()> {
+        execute!(
+            self.stdout,
+            MoveTo(0, 0),
+            SetBackgroundColor(self.theme.bg),
+            SetForegroundColor(self.theme.fg),
+            Clear(ClearType::All)
+        )
+    }
+
+    fn emit_protocol(&mut self, width: u16, height: u16) -> io::Result<()> {
+        let offset = self.protocol_offset(width, height);
+        let key = (width, height, self.mode, offset.0, offset.1);
+        if key == self.protocol_key {
+            return Ok(());
+        }
+        self.protocol_key = key;
+        match self.protocol {
+            ImageProtocol::ITerm2 => self.emit_iterm2(width, height),
+            ImageProtocol::Kitty => self.emit_kitty(width, height),
+            ImageProtocol::Sixel => self.emit_sixel(width, height),
+            ImageProtocol::HalfBlock => self.render_half_block(width, height),
+        }
+    }
+
+    /// Keep panning inside the image. Native protocols use an estimated cell
+    /// size because no terminal exposes its exact pixel dimensions portably.
+    fn protocol_offset(&mut self, width: u16, height: u16) -> (usize, usize) {
+        if self.mode == ViewMode::Fit {
+            self.offset = (0, 0);
+            return self.offset;
+        }
+        let (source_w, source_h) = self.image.dimensions();
+        let max_x = (source_w as usize).saturating_sub(width as usize * CELL_PIXELS_W);
+        let max_y = (source_h as usize).saturating_sub(height as usize * CELL_PIXELS_H);
+        self.offset = (self.offset.0.min(max_x), self.offset.1.min(max_y));
+        self.offset
+    }
+
+    /// PNG bytes, pixel size and cell position for iTerm2 and Kitty. Fit sends
+    /// the whole decoded image; 1:1 crops the viewport so arrows and the wheel
+    /// can pan without resampling any pixels.
+    fn protocol_view(
+        &mut self,
+        width: u16,
+        height: u16,
+    ) -> io::Result<(Vec<u8>, usize, usize, u16, u16)> {
+        let (source_w, source_h) = self.image.dimensions();
+        let (source_w, source_h) = (source_w as usize, source_h as usize);
+        let (x0, y0) = self.protocol_offset(width, height);
+        if self.mode == ViewMode::Fit {
+            return Ok((self.png_bytes.clone(), source_w, source_h, 0, 0));
+        }
+        let view_w = source_w.min(width as usize * CELL_PIXELS_W).max(1);
+        let view_h = source_h.min(height as usize * CELL_PIXELS_H).max(1);
+        let crop = self
+            .image
+            .crop_imm(x0 as u32, y0 as u32, view_w as u32, view_h as u32);
+        let bytes = encode_png(&crop)?;
+        let left = ((width as usize).saturating_sub(view_w.div_ceil(CELL_PIXELS_W)) / 2) as u16;
+        let top = ((height as usize).saturating_sub(view_h.div_ceil(CELL_PIXELS_H)) / 2) as u16;
+        Ok((bytes, view_w, view_h, left, top))
+    }
+
+    /// Bitmap for Sixel, which cannot take a PNG directly.
+    fn protocol_bitmap(
+        &mut self,
+        width: u16,
+        height: u16,
+    ) -> (DynamicImage, usize, usize, u16, u16) {
+        let (source_w, source_h) = self.image.dimensions();
+        let (source_w, source_h) = (source_w as usize, source_h as usize);
+        let (x0, y0) = self.protocol_offset(width, height);
+        let (bitmap, view_w, view_h) = if self.mode == ViewMode::Fit {
+            let max_w = width as usize * CELL_PIXELS_W;
+            let max_h = height as usize * CELL_PIXELS_H;
+            let scale = (max_w as f64 / source_w as f64)
+                .min(max_h as f64 / source_h as f64)
+                .min(1.0);
+            let target_w = ((source_w as f64 * scale).round() as usize).max(1);
+            let target_h = ((source_h as f64 * scale).round() as usize).max(1);
+            (
+                self.image
+                    .resize_exact(target_w as u32, target_h as u32, FilterType::Lanczos3),
+                target_w,
+                target_h,
+            )
+        } else {
+            let view_w = source_w.min(width as usize * CELL_PIXELS_W).max(1);
+            let view_h = source_h.min(height as usize * CELL_PIXELS_H).max(1);
+            (
+                self.image
+                    .crop_imm(x0 as u32, y0 as u32, view_w as u32, view_h as u32),
+                view_w,
+                view_h,
+            )
+        };
+        let left = ((width as usize).saturating_sub(view_w.div_ceil(CELL_PIXELS_W)) / 2) as u16;
+        let top = ((height as usize).saturating_sub(view_h.div_ceil(CELL_PIXELS_H)) / 2) as u16;
+        (bitmap, view_w, view_h, left, top)
+    }
+
+    /// iTerm2 and WezTerm accept PNG data directly, so the decoded image is
+    /// transmitted losslessly and scaled by the terminal itself.
+    fn emit_iterm2(&mut self, width: u16, height: u16) -> io::Result<()> {
+        let (png, _, _, left, top) = self.protocol_view(width, height)?;
+        self.clear_for_protocol()?;
+        execute!(self.stdout, MoveTo(left, top))?;
+        let size = if self.mode == ViewMode::Fit {
+            format!("width={width}c;height={height}c")
+        } else {
+            "width=auto;height=auto".to_string()
+        };
+        let encoded = BASE64.encode(&png);
+        let sequence =
+            format!("\x1b]1337;File=inline=1;preserveAspectRatio=1;{size}:{encoded}\x07");
+        self.stdout.write_all(sequence.as_bytes())?;
+        self.stdout.flush()
+    }
+
+    /// Kitty, Ghostty and compatible terminals use APC `G` sequences. Payload
+    /// chunks must be at most 4096 base64 bytes.
+    fn emit_kitty(&mut self, width: u16, height: u16) -> io::Result<()> {
+        let (png, _, _, left, top) = self.protocol_view(width, height)?;
+        self.clear_for_protocol()?;
+        execute!(self.stdout, MoveTo(left, top))?;
+        let encoded = BASE64.encode(&png);
+        let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
+        let last = chunks.len().saturating_sub(1);
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let mut fields: Vec<String> = Vec::new();
+            if index == 0 {
+                fields.push("a=T".to_string());
+                fields.push("f=100".to_string());
+                if self.mode == ViewMode::Fit {
+                    fields.push(format!("c={width}"));
+                    fields.push(format!("r={height}"));
+                }
+                fields.push("C=1".to_string());
+            }
+            fields.push(format!("m={}", usize::from(index != last)));
+            fields.push("q=2".to_string());
+            let control = fields.join(",");
+            self.stdout.write_all(b"\x1b_G")?;
+            self.stdout.write_all(control.as_bytes())?;
+            self.stdout.write_all(b";")?;
+            self.stdout.write_all(chunk)?;
+            self.stdout.write_all(b"\x1b\\")?;
+        }
+        self.stdout.flush()
+    }
+
+    /// Sixel terminals receive a quantized bitmap. Cell size is estimated at
+    /// 8x16 pixels; `ZANNO_IMAGE_PROTOCOL=block` can be used if that looks off.
+    fn emit_sixel(&mut self, width: u16, height: u16) -> io::Result<()> {
+        let (bitmap, target_w, target_h, left, top) = self.protocol_bitmap(width, height);
+        let sixel = match SixelImage::from_rgba(bitmap.into_rgba8().into_raw(), target_w, target_h)
+            .with_aspect_ratio(PixelAspectRatio::Square)
+            .encode()
+        {
+            Ok(value) => value,
+            Err(_) => {
+                self.protocol = ImageProtocol::HalfBlock;
+                return self.render_half_block(width, height);
+            }
+        };
+        self.clear_for_protocol()?;
+        execute!(self.stdout, MoveTo(left, top))?;
+        self.stdout.write_all(sixel.as_bytes())?;
+        self.stdout.flush()
+    }
+
+    fn render_half_block(&mut self, width: u16, height: u16) -> io::Result<()> {
+        let resized = width != self.width || height != self.height;
         self.build_image_rows(width, height);
         let rows = self.image_rows.clone();
 

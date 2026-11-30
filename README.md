@@ -3,7 +3,7 @@
 A tiny, terminal-first text editor with mouse selection, clipboard support and
 VSCode-like syntax colors. Think "nano, but with a mouse and colors".
 
-Release binary on macOS is about **1.1 MB** (image decoders included) — no
+Release binary on macOS is about **1.2 MB** (image decoders included) — no
 Electron, no GUI toolkit, no runtime beyond the terminal.
 
 ## Features
@@ -17,7 +17,7 @@ Electron, no GUI toolkit, no runtime beyond the terminal.
 - Find with live search and find-and-replace in modals, with match navigation by keyboard or wheel (F1 help is scrollable)
 - Long lines wrap on whole words with a small right margin instead of being clipped
 - `Ctrl/Cmd+Q` asks **Save changes? Y / N** when the buffer is modified
-- Fullscreen inline image viewer that fits the whole image for `jpg`, `png`, `gif`, `webp`, `bmp`, `tiff` and more
+- Fullscreen image viewer for `jpg`, `png`, `gif`, `webp`, `bmp`, `tiff` and more, using native iTerm2/Kitty/Sixel graphics when available
 - Character count on the right side of the status bar
 - Line numbers, status bar, undo/redo, auto-indent, prompt-based open/save
 - Shift+arrow selection, PageUp/PageDown, Ctrl+Home/End
@@ -152,12 +152,13 @@ the status bar.
 - Long lines are soft-wrapped on whole words with a two-column right margin;
   the file itself is not changed. Tabs, selection, mouse clicks and scrolling
   follow the wrapped rows. A word longer than the row is still split.
-- Image files open in a fullscreen viewer drawn with colored half-block
-  characters (`▀`). The whole image is fitted to the terminal by default, like
-  a normal image viewer, and small images are centered with dark bars. Press
-  `1` for native 1:1 pixels (then arrows or the wheel pan; `F` returns to fit).
-  Ordered dithering softens color banding on 256-color terminals. This works in
-  Terminal.app without any native inline-image protocol.
+- Image files open in a fullscreen viewer. iTerm2, WezTerm, Kitty and Ghostty
+  receive the decoded PNG directly; Sixel terminals get a quantized bitmap.
+  Terminal.app and other text-only terminals fall back to colored half-block
+  characters (`▀`), fitted to the window with dark bars; ordered dithering
+  softens banding there. Press `1` for 1:1 (arrows or wheel pan) and `F` to fit
+  again. Force a renderer with `ZANNO_IMAGE_PROTOCOL=iterm2|kitty|sixel|block`
+  when detection is wrong.
 - Older macOS Terminal.app builds accept RGB escapes but approximate them into a
   dark palette. zanno detects this and converts colors to 256-color values
   automatically. You can force a mode with `ZANNO_COLOR=truecolor|256|16|none`,
