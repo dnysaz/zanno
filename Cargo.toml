@@ -1,6 +1,6 @@
 [package]
 name = "zanno"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "A tiny terminal-first text editor with mouse selection, clipboard and VSCode-like colors"
 license = "MIT"
