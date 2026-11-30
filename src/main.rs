@@ -3,6 +3,7 @@ mod clipboard;
 mod color;
 mod editor;
 mod highlight;
+mod image_view;
 mod theme;
 mod update;
 
@@ -16,6 +17,8 @@ zanno — a tiny terminal-first editor with mouse selection and VSCode-like colo
 USAGE:
     zanno [OPTIONS] [FILE]
     zn    [OPTIONS] [FILE]    (short alias)
+
+    An image FILE (jpg, png, gif, webp, ...) opens in an inline terminal viewer.
 
 OPTIONS:
     --no-mouse          Disable terminal mouse capture (useful over some SSH setups)
@@ -38,7 +41,7 @@ KEYS:
     Ctrl/Cmd+C / V      Copy / paste
     Ctrl/Cmd+X          Cut
     Ctrl/Cmd+Z          Undo (Ctrl/Cmd+Shift+Z redo)
-    Ctrl/Cmd+Q          Quit (press twice if unsaved)
+    Ctrl/Cmd+Q          Quit (asks to save if there are unsaved changes)
     Click / drag        Place cursor / select text
     Scroll wheel        Scroll, or move between matches in the find modal
     PageUp / PageDown   Move a page up / down
@@ -48,6 +51,8 @@ KEYS:
 
 Terminal-native paste (the terminal's own Cmd/Ctrl+V) also works via bracketed paste.
 The character count is shown at the bottom right of the status bar.
+Long lines wrap automatically to the next screen row instead of being clipped.
+In the image viewer, press q or Esc (or Ctrl+C) to return to the shell.
 ";
 
 fn main() {
@@ -57,7 +62,10 @@ fn main() {
     let mut theme_name = "dark".to_string();
     let mut i = 0;
 
-    if args.first().is_some_and(|arg| arg == "update" || arg == "--update") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "update" || arg == "--update")
+    {
         if let Err(err) = update::run() {
             eprintln!("zanno: update failed: {err}");
             std::process::exit(1);
@@ -114,6 +122,19 @@ fn main() {
         mouse,
         theme: theme_name,
     };
+
+    if let Some(path) = options.path.clone() {
+        if image_view::is_image(&path) {
+            match image_view::run(path, options.mouse, &options.theme) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("zanno: {err}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+    }
 
     match Editor::new(options).and_then(|mut editor| editor.run()) {
         Ok(()) => {}

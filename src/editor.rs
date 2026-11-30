@@ -48,6 +48,22 @@ struct HighlightCache {
     states: Vec<highlight::State>,
 }
 
+/// One screen row produced by a buffer line. Long lines are soft-wrapped at
+/// the right edge instead of being clipped.
+#[derive(Clone, Copy)]
+struct VisualRow {
+    y: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Screen rows for the whole buffer plus the range of rows belonging to each
+/// buffer line. Cached until the text or terminal width changes.
+struct WrapModel {
+    rows: Vec<VisualRow>,
+    line_rows: Vec<(usize, usize)>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FindField {
     Query,
@@ -83,9 +99,12 @@ pub struct Editor {
     help: Option<HelpModal>,
     find: Option<FindModal>,
     highlight_cache: Option<HighlightCache>,
+    wrap: WrapModel,
+    wrap_key: (u64, u16),
     /// The last frame sent to the terminal, one byte string per screen row.
     frame_rows: Vec<Vec<u8>>,
-    quit_armed: bool,
+    quit_confirm: bool,
+    quit_after_save: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     mouse: bool,
@@ -125,8 +144,14 @@ impl Editor {
             help: None,
             find: None,
             highlight_cache: None,
+            wrap: WrapModel {
+                rows: Vec::new(),
+                line_rows: Vec::new(),
+            },
+            wrap_key: (u64::MAX, 0),
             frame_rows: Vec::new(),
-            quit_armed: false,
+            quit_confirm: false,
+            quit_after_save: false,
             undo: Vec::new(),
             redo: Vec::new(),
             mouse: options.mouse,
@@ -260,6 +285,25 @@ impl Editor {
             return;
         }
 
+        if self.quit_confirm {
+            match key.code {
+                KeyCode::Char('y' | 'Y') => {
+                    self.quit_confirm = false;
+                    self.save_and_quit();
+                }
+                KeyCode::Char('n' | 'N') => {
+                    self.quit_confirm = false;
+                    self.done = true;
+                }
+                KeyCode::Esc => {
+                    self.quit_confirm = false;
+                    self.set_message("Quit cancelled");
+                }
+                _ => {}
+            }
+            return;
+        }
+
         let mods = key.modifiers;
         let command = mods.contains(KeyModifiers::CONTROL) || mods.contains(KeyModifiers::SUPER);
 
@@ -289,7 +333,8 @@ impl Editor {
                             self.top = 0;
                             self.selection = None;
                             self.find = None;
-                            self.quit_armed = false;
+                            self.quit_confirm = false;
+                            self.quit_after_save = false;
                             self.undo.clear();
                             self.redo.clear();
                             self.push_undo();
@@ -346,10 +391,7 @@ impl Editor {
             }
             KeyCode::PageUp => self.move_vertical(-(self.view_height() as i32), false),
             KeyCode::PageDown => self.move_vertical(self.view_height() as i32, false),
-            KeyCode::Esc => {
-                self.selection = None;
-                self.quit_armed = false;
-            }
+            KeyCode::Esc => self.selection = None,
             KeyCode::F(1) => self.open_help(),
             _ => {}
         }
@@ -413,6 +455,7 @@ impl Editor {
             return;
         }
 
+        self.ensure_wrap();
         let pos = self.screen_to_pos(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -430,11 +473,7 @@ impl Editor {
                 self.scroll_to_cursor();
             }
             MouseEventKind::ScrollDown => {
-                let max_top = self
-                    .buffer
-                    .lines
-                    .len()
-                    .saturating_sub(self.view_height() as usize);
+                let max_top = self.wrap.rows.len().saturating_sub(self.view_height());
                 self.top = (self.top + 3).min(max_top);
             }
             MouseEventKind::ScrollUp => {
@@ -603,22 +642,40 @@ impl Editor {
             return;
         }
         match self.buffer.save() {
-            Ok(()) => self.set_message(&format!("Saved {}", self.buffer.display_name())),
-            Err(err) => self.set_message(&format!("Save failed: {err}")),
+            Ok(()) => {
+                self.set_message(&format!("Saved {}", self.buffer.display_name()));
+                if self.quit_after_save {
+                    self.done = true;
+                }
+            }
+            Err(err) => {
+                self.set_message(&format!("Save failed: {err}"));
+                self.quit_after_save = false;
+            }
         }
     }
 
     fn commit_save_as(&mut self, input: String) {
         let path = input.trim();
         if path.is_empty() {
+            self.quit_after_save = false;
             self.set_message("Save cancelled");
             return;
         }
         let path = PathBuf::from(path);
-        self.buffer.set_language(highlight::language_for_path(Some(&path)));
+        self.buffer
+            .set_language(highlight::language_for_path(Some(&path)));
         match self.buffer.save_as(path) {
-            Ok(()) => self.set_message("Saved"),
-            Err(err) => self.set_message(&format!("Save failed: {err}")),
+            Ok(()) => {
+                self.set_message("Saved");
+                if self.quit_after_save {
+                    self.done = true;
+                }
+            }
+            Err(err) => {
+                self.set_message(&format!("Save failed: {err}"));
+                self.quit_after_save = false;
+            }
         }
     }
 
@@ -638,7 +695,8 @@ impl Editor {
                 self.top = 0;
                 self.selection = None;
                 self.find = None;
-                self.quit_armed = false;
+                self.quit_confirm = false;
+                self.quit_after_save = false;
                 self.undo.clear();
                 self.redo.clear();
                 self.push_undo();
@@ -657,12 +715,20 @@ impl Editor {
     }
 
     fn quit(&mut self) {
-        if self.buffer.modified && !self.quit_armed {
-            self.quit_armed = true;
-            self.set_message("Unsaved changes — Ctrl+S to save, Ctrl+Q again to force quit");
+        if self.buffer.modified {
+            self.quit_confirm = true;
             return;
         }
         self.done = true;
+    }
+
+    fn save_and_quit(&mut self) {
+        self.quit_after_save = true;
+        if self.buffer.path.is_none() {
+            self.start_prompt("Save as: ", String::new(), PromptAction::SaveAs);
+            return;
+        }
+        self.save();
     }
 
     fn open_help(&mut self) {
@@ -997,22 +1063,36 @@ impl Editor {
         self.move_to(Pos::new(self.cursor.y, x), extend);
     }
 
+    fn ensure_wrap(&mut self) {
+        let key = (self.buffer.revision, self.width);
+        if self.wrap_key == key {
+            return;
+        }
+        let gutter = self.gutter_width();
+        self.wrap = build_wrap(&self.buffer.lines, self.width, self.tab_width, gutter);
+        self.wrap_key = key;
+    }
+
     fn move_vertical(&mut self, delta: i32, extend: bool) {
-        let y = if delta < 0 {
-            self.cursor.y.saturating_sub(delta.unsigned_abs() as usize)
+        self.ensure_wrap();
+        let (row, col) = self.pos_to_screen(self.cursor);
+        let target = if delta < 0 {
+            row.saturating_sub(delta.unsigned_abs() as usize)
         } else {
-            (self.cursor.y + delta as usize).min(self.buffer.lines.len() - 1)
+            (row + delta as usize).min(self.wrap.rows.len().saturating_sub(1))
         };
-        let x = self.cursor.x.min(self.buffer.line_len(y));
-        self.move_to(Pos::new(y, x), extend);
+        let pos = self.doc_row_to_pos(col, target);
+        self.move_to(pos, extend);
     }
 
     fn scroll_to_cursor(&mut self) {
+        self.ensure_wrap();
         let view = self.view_height();
-        if self.cursor.y < self.top {
-            self.top = self.cursor.y;
-        } else if self.cursor.y >= self.top + view {
-            self.top = self.cursor.y + 1 - view;
+        let (row, _) = self.pos_to_screen(self.cursor);
+        if row < self.top {
+            self.top = row;
+        } else if row >= self.top + view {
+            self.top = row + 1 - view;
         }
     }
 
@@ -1020,12 +1100,39 @@ impl Editor {
         self.height.saturating_sub(2).max(1) as usize
     }
 
+    /// Screen row and column occupied by a buffer position.
+    fn pos_to_screen(&self, pos: Pos) -> (usize, usize) {
+        let fallback = (0usize, self.gutter_width());
+        let Some(&(first, count)) = self.wrap.line_rows.get(pos.y) else {
+            return fallback;
+        };
+        let last = first + count.saturating_sub(1);
+        let index = (first..=last)
+            .find(|&row| pos.x < self.wrap.rows[row].end || row == last)
+            .unwrap_or(last);
+        let visual = self.wrap.rows[index];
+        let line = &self.buffer.lines[visual.y];
+        let mut col = 0usize;
+        for &ch in &line[visual.start..pos.x.min(visual.end)] {
+            col += char_width(ch, col, self.tab_width);
+        }
+        (index, self.gutter_width() + col)
+    }
+
+    fn doc_row_to_pos(&self, col: usize, doc_row: usize) -> Pos {
+        let Some(visual) = self.wrap.rows.get(doc_row) else {
+            return self.cursor;
+        };
+        let target = col.saturating_sub(self.gutter_width());
+        let line = &self.buffer.lines[visual.y];
+        Pos::new(
+            visual.y,
+            char_index_in_range(line, visual.start, visual.end, target, self.tab_width),
+        )
+    }
+
     fn screen_to_pos(&self, column: u16, row: u16) -> Pos {
-        let gutter = self.gutter_width();
-        let y = (self.top + row as usize).min(self.buffer.lines.len() - 1);
-        let line = &self.buffer.lines[y];
-        let display_col = (column as usize).saturating_sub(gutter);
-        Pos::new(y, char_index_from_col(line, display_col, self.tab_width))
+        self.doc_row_to_pos(column as usize, self.top + row as usize)
     }
 
     fn gutter_width(&self) -> usize {
@@ -1046,6 +1153,7 @@ impl Editor {
         let resized = width != self.width || height != self.height;
         self.width = width;
         self.height = height;
+        self.ensure_wrap();
 
         let key = (
             self.buffer.path.clone(),
@@ -1093,13 +1201,15 @@ impl Editor {
                 SetBackgroundColor(theme.bg)
             )?;
 
-            let y = top + row;
+            let doc_row = top + row;
             let mut used = 0usize;
-            if y < lines.len() {
-                queue!(
-                    out,
-                    Print(format!("{:>width$} │ ", y + 1, width = digits))
-                )?;
+            if let Some(visual) = self.wrap.rows.get(doc_row) {
+                let y = visual.y;
+                if visual.start == 0 {
+                    queue!(out, Print(format!("{:>width$} │ ", y + 1, width = digits)))?;
+                } else {
+                    queue!(out, Print(" ".repeat(digits + 3)))?;
+                }
                 used = gutter;
 
                 let chars = &lines[y];
@@ -1130,30 +1240,32 @@ impl Editor {
                 let mut segment = String::new();
                 let mut segment_kind = Kind::Plain;
                 let mut segment_flag = 0u8;
-                for (i, ch) in chars.iter().enumerate() {
+                let mut col = 0usize;
+                for i in visual.start..visual.end {
+                    let ch = chars[i];
                     let kind = kinds[i];
                     let flag = flags[i];
                     if segment.is_empty() {
                         segment_kind = kind;
                         segment_flag = flag;
                     } else if kind != segment_kind || flag != segment_flag {
-                        used += display_width(&segment, tab_width);
                         write_segment(&mut out, &segment, segment_kind, segment_flag, theme)?;
                         segment.clear();
                         segment_kind = kind;
                         segment_flag = flag;
                     }
-                    if *ch == '\t' {
-                        let spaces = tab_width - (i % tab_width);
-                        segment.push_str(&" ".repeat(spaces));
+                    let ch_width = char_width(ch, col, tab_width);
+                    if ch == '\t' {
+                        segment.push_str(&" ".repeat(ch_width));
                     } else {
-                        segment.push(*ch);
+                        segment.push(ch);
                     }
+                    col += ch_width;
                 }
                 if !segment.is_empty() {
-                    used += display_width(&segment, tab_width);
                     write_segment(&mut out, &segment, segment_kind, segment_flag, theme)?;
                 }
+                used += col;
             }
 
             // Erase anything left over from a previously longer line.
@@ -1231,7 +1343,8 @@ impl Editor {
             || self.frame_rows.is_empty()
             || self.frame_rows.len() != rows.len()
             || self.help.is_some()
-            || self.find.is_some();
+            || self.find.is_some()
+            || self.quit_confirm;
         let mut frame = Vec::new();
         if full_redraw {
             queue!(
@@ -1260,19 +1373,22 @@ impl Editor {
             render_find(&mut frame, find, theme, width, height, matches.len())?;
             queue!(frame, MoveTo(0, height.saturating_sub(1)), ResetColor)?;
             self.frame_rows.clear();
+        } else if self.quit_confirm {
+            render_confirm(&mut frame, theme, width, height)?;
+            queue!(frame, MoveTo(0, height.saturating_sub(1)), ResetColor)?;
+            self.frame_rows.clear();
         } else {
             // Real cursor position is deliberately not part of the cached rows.
-            let line = &lines[cursor.y.min(lines.len() - 1)];
-            let prefix: String = line[..cursor.x.min(line.len())].iter().collect();
-            let cursor_col =
-                (gutter + display_width(&prefix, tab_width)).min(width.saturating_sub(1) as usize);
-            let cursor_row = cursor
-                .y
+            let (cursor_doc_row, cursor_col) = self.pos_to_screen(cursor);
+            let cursor_row = cursor_doc_row
                 .saturating_sub(top)
                 .min(view_height.saturating_sub(1));
             queue!(
                 frame,
-                MoveTo(cursor_col as u16, cursor_row as u16),
+                MoveTo(
+                    cursor_col.min(width.saturating_sub(1) as usize) as u16,
+                    cursor_row as u16
+                ),
                 ResetColor
             )?;
             self.frame_rows = rows;
@@ -1281,6 +1397,52 @@ impl Editor {
         self.stdout.write_all(&frame)?;
         self.stdout.flush()
     }
+}
+
+fn render_confirm(
+    stdout: &mut impl Write,
+    theme: Theme,
+    width: u16,
+    height: u16,
+) -> io::Result<()> {
+    let inner = (width as usize).saturating_sub(6).min(40).max(16);
+    let title = " Save changes? ";
+    let left = 2usize.min(inner.saturating_sub(title.len() + 1));
+    let right = inner.saturating_sub(title.len() + left);
+    let mut lines = vec![format!(
+        "+{}{}{}+",
+        "-".repeat(left),
+        title,
+        "-".repeat(right)
+    )];
+    for text in ["Unsaved changes", "Y save   N discard   Esc cancel"] {
+        let text: String = text.chars().take(inner).collect();
+        lines.push(format!(
+            "|{}{}|",
+            text,
+            " ".repeat(inner.saturating_sub(text.len()))
+        ));
+    }
+    lines.push(format!("+{}+", "-".repeat(inner)));
+    let x0 = (width as usize).saturating_sub(inner + 2) / 2;
+    let y0 = (height as usize).saturating_sub(lines.len()) / 2;
+    queue!(
+        stdout,
+        SetBackgroundColor(theme.message_bg),
+        SetForegroundColor(theme.message_fg)
+    )?;
+    for (i, line) in lines.iter().enumerate() {
+        if y0 + i >= height as usize {
+            break;
+        }
+        queue!(
+            stdout,
+            MoveTo(x0 as u16, (y0 + i) as u16),
+            Print(line.clone())
+        )?;
+    }
+    queue!(stdout, ResetColor)?;
+    Ok(())
 }
 
 fn render_help(
@@ -1555,8 +1717,9 @@ fn help_lines() -> Vec<String> {
         "  Ctrl/Cmd+V        Paste from the clipboard".to_string(),
         "  Ctrl/Cmd+X        Cut selection (or the current line)".to_string(),
         "  Ctrl/Cmd+Z        Undo (Ctrl/Cmd+Shift+Z to redo)".to_string(),
-        "  Ctrl/Cmd+Q        Quit (press twice if there are unsaved changes)".to_string(),
+        "  Ctrl/Cmd+Q        Quit (asks to save when there are unsaved changes)".to_string(),
         "  Enter             New line with automatic indentation".to_string(),
+        "  Long lines        Wrap to the next screen row automatically".to_string(),
         "  Tab               Insert spaces".to_string(),
         "  Backspace/Delete  Delete backwards / forwards".to_string(),
         "  Shift+arrows      Extend the selection".to_string(),
@@ -1687,23 +1850,61 @@ fn display_width(text: &str, tab_width: usize) -> usize {
     width
 }
 
-fn char_index_from_col(chars: &[char], target: usize, tab_width: usize) -> usize {
-    let mut width = 0;
-    for (i, ch) in chars.iter().enumerate() {
-        if width >= target {
-            return i;
-        }
-        let ch_width = if *ch == '\t' {
-            tab_width - (width % tab_width)
-        } else {
-            unicode_width::UnicodeWidthChar::width(*ch).unwrap_or(1)
-        };
-        if width + ch_width > target {
-            return i;
-        }
-        width += ch_width;
+fn char_width(ch: char, col: usize, tab_width: usize) -> usize {
+    if ch == '\t' {
+        tab_width - (col % tab_width)
+    } else {
+        unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1)
     }
-    chars.len()
+}
+
+fn build_wrap(lines: &[Vec<char>], width: u16, tab_width: usize, gutter: usize) -> WrapModel {
+    let text_cols = (width as usize).saturating_sub(gutter).max(1);
+    let mut rows = Vec::new();
+    let mut line_rows = Vec::with_capacity(lines.len());
+    for (y, chars) in lines.iter().enumerate() {
+        let first = rows.len();
+        let mut start = 0usize;
+        let mut col = 0usize;
+        for (i, &ch) in chars.iter().enumerate() {
+            let mut width = char_width(ch, col, tab_width);
+            if col + width > text_cols && i > start {
+                rows.push(VisualRow { y, start, end: i });
+                start = i;
+                col = 0;
+                width = char_width(ch, col, tab_width);
+            }
+            col += width;
+        }
+        rows.push(VisualRow {
+            y,
+            start,
+            end: chars.len(),
+        });
+        line_rows.push((first, rows.len() - first));
+    }
+    WrapModel { rows, line_rows }
+}
+
+fn char_index_in_range(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    target: usize,
+    tab_width: usize,
+) -> usize {
+    let mut col = 0usize;
+    for i in start..end {
+        if col >= target {
+            return i;
+        }
+        let width = char_width(chars[i], col, tab_width);
+        if col + width > target {
+            return i;
+        }
+        col += width;
+    }
+    end
 }
 
 fn truncate(text: &str, max: usize) -> String {

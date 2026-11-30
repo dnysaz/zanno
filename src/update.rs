@@ -12,7 +12,9 @@ const REPO: &str = "dnysaz/zanno";
 
 pub fn run() -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
-    let json = http_get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?;
+    let json = http_get(&format!(
+        "https://api.github.com/repos/{REPO}/releases/latest"
+    ))?;
     let tag = json_string(&json, "tag_name")
         .ok_or_else(|| "could not read the latest release from GitHub".to_string())?;
     let latest = version(&tag).ok_or_else(|| format!("unexpected version tag: {tag}"))?;
@@ -248,8 +250,7 @@ fn install(new_bin: &Path) -> Result<(), String> {
 #[cfg(unix)]
 fn replace_unix(new_bin: &Path, target: &Path, staged: &Path) -> Result<(), String> {
     fs::copy(new_bin, staged).map_err(|e| e.to_string())?;
-    fs::set_permissions(staged, fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
+    fs::set_permissions(staged, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     fs::rename(staged, target).map_err(|e| e.to_string())
 }
 

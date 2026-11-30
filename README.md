@@ -3,8 +3,8 @@
 A tiny, terminal-first text editor with mouse selection, clipboard support and
 VSCode-like syntax colors. Think "nano, but with a mouse and colors".
 
-Release binary on macOS is about **445 KB** — no Electron, no GUI toolkit, no
-runtime beyond the terminal.
+Release binary on macOS is about **1.1 MB** (image decoders included) — no
+Electron, no GUI toolkit, no runtime beyond the terminal.
 
 ## Features
 
@@ -15,6 +15,9 @@ runtime beyond the terminal.
 - VSCode Dark+/Light+ inspired colors for Rust, Python, JS/TS, Go, C/C++, Java,
   JSON, Markdown, shell, YAML, TOML, HTML/CSS, SQL, Ruby, Swift and Kotlin
 - Find with live search and find-and-replace in modals, with match navigation by keyboard or wheel (F1 help is scrollable)
+- Long lines wrap automatically to the next screen row instead of being clipped
+- `Ctrl/Cmd+Q` asks **Save changes? Y / N** when the buffer is modified
+- Inline image viewer for `jpg`, `png`, `gif`, `webp`, `bmp`, `tiff` and more
 - Character count on the right side of the status bar
 - Line numbers, status bar, undo/redo, auto-indent, prompt-based open/save
 - Shift+arrow selection, PageUp/PageDown, Ctrl+Home/End
@@ -72,7 +75,7 @@ cargo build --release
 ./target/release/zanno --help
 ```
 
-Prebuilt archives for Linux x86_64, macOS arm64 and Windows x86_64 are attached
+Prebuilt archives for Linux x86_64, macOS arm64, macOS x86_64 and Windows x86_64 are attached
 to every version tag by `.github/workflows/release.yml`. Each archive contains
 both `zanno` and `zn`, and a `checksums.txt` file is published alongside them.
 Browse or download them directly at
@@ -84,6 +87,7 @@ https://github.com/dnysaz/zanno/releases (latest: `v0.1.4`).
 zanno                     # empty buffer
 zanno notes.txt           # open a file
 zn notes.txt              # same thing, short alias
+zn image.jpg              # view an image inline in the terminal
 zanno --theme light       # VSCode Light+ palette
 zanno --no-mouse          # disable mouse capture (some SSH setups)
 zanno update              # update zanno to the latest release (also: zn update)
@@ -109,14 +113,16 @@ both names run exactly the same binary.
 | `Ctrl/Cmd+C` / `Ctrl/Cmd+V` | Copy / paste |
 | `Ctrl/Cmd+X` | Cut |
 | `Ctrl/Cmd+Z` | Undo (`Ctrl/Cmd+Shift+Z` redo) |
-| `Ctrl/Cmd+Q` | Quit (twice if unsaved) |
+| `Ctrl/Cmd+Q` | Quit (asks `Y` save / `N` discard / `Esc` cancel if unsaved) |
 | `F1` | Show help modal (keys, MIT license, scrollable) |
 | `F2` / `F3` | Replace one / replace all inside the find-replace modal |
 | Click / drag / wheel | Cursor / selection / scrolling |
 | `Shift+arrows` | Extend selection |
 | `Esc` | Clear selection or cancel a prompt |
 
-On macOS, both `Ctrl` and `Cmd` work for the shortcuts.
+On macOS, zanno accepts both `Ctrl` and `Cmd` when the terminal forwards `Cmd`.
+Terminal.app keeps `Cmd+C/V/X` for itself, so use `Ctrl` there (or a terminal
+such as iTerm2/WezTerm that can forward the `Cmd` modifier).
 
 ## Find and replace
 
@@ -143,8 +149,11 @@ the status bar.
   from a remote SSH session still works in OSC-52-capable terminals.
 - Pasting with the terminal's own `Cmd/Ctrl+V` is handled by bracketed paste
   and does not need clipboard access at all.
-- Line wrapping is disabled while zanno is open, so long lines clip instead of
-  breaking the layout.
+- Long lines are soft-wrapped on screen; the file itself is not changed. Tabs,
+  selection, mouse clicks and scrolling follow the wrapped rows.
+- Image files open in a viewer that draws them with colored half-block
+  characters (`▀`). This works in Terminal.app as well; terminals with native
+  inline-image protocols are not required.
 - Older macOS Terminal.app builds accept RGB escapes but approximate them into a
   dark palette. zanno detects this and converts colors to 256-color values
   automatically. You can force a mode with `ZANNO_COLOR=truecolor|256|16|none`,
