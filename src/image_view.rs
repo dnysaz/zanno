@@ -13,7 +13,7 @@ use crossterm::style::{Color, Print, ResetColor, SetBackgroundColor, SetForegrou
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageReader};
+use image::{DynamicImage, GenericImageView, ImageReader, RgbaImage};
 use std::fs;
 use std::io::{self, Read, Stdout, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,14 @@ use std::time::Duration;
 
 const HALF_BLOCK: char = '▀';
 const RAMP: &[u8] = b" .:-=+*#%@";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    /// One source pixel column and two source pixel rows per cell: no resizing.
+    Actual,
+    /// Downscale the whole image to fit the terminal (loses fine detail).
+    Fit,
+}
 
 /// Decide whether a path should open in the image viewer instead of the editor.
 pub fn is_image(path: &Path) -> bool {
@@ -54,14 +62,18 @@ pub fn run(path: PathBuf, mouse: bool, theme_name: &str) -> io::Result<()> {
 
 struct ImageViewer {
     image: DynamicImage,
+    pixels: RgbaImage,
     stdout: Stdout,
     width: u16,
     height: u16,
     theme: Theme,
     depth: Depth,
     mouse: bool,
+    mode: ViewMode,
+    /// Top-left source pixel shown in `ViewMode::Actual`.
+    offset: (usize, usize),
     image_rows: Vec<Vec<u8>>,
-    image_key: (u16, u16),
+    image_key: (u16, u16, ViewMode, usize, usize),
     frame_rows: Vec<Vec<u8>>,
     done: bool,
 }
@@ -91,16 +103,20 @@ impl ImageViewer {
             })?;
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let depth = color::depth();
+        let pixels = image.to_rgba8();
         Ok(Self {
             image,
+            pixels,
             stdout: io::stdout(),
             width,
             height,
             theme: Theme::named(theme_name).adapted(depth),
             depth,
             mouse,
+            mode: ViewMode::Actual,
+            offset: (0, 0),
             image_rows: Vec::new(),
-            image_key: (0, 0),
+            image_key: (0, 0, ViewMode::Actual, 0, 0),
             frame_rows: Vec::new(),
             done: false,
         })
@@ -160,129 +176,247 @@ impl ImageViewer {
     }
 
     fn handle_event(&mut self, event: Event) {
-        if let Event::Key(key) = event {
-            if key.kind == KeyEventKind::Release {
-                return;
+        match event {
+            Event::Key(key) => {
+                if key.kind == KeyEventKind::Release {
+                    return;
+                }
+                let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('c' | 'C'));
+                if ctrl_c || matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q')) {
+                    self.done = true;
+                    return;
+                }
+                let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                    10
+                } else {
+                    1
+                };
+                match key.code {
+                    KeyCode::Char('f' | 'F') => {
+                        self.mode = ViewMode::Fit;
+                        self.offset = (0, 0);
+                    }
+                    KeyCode::Char('1') => {
+                        self.mode = ViewMode::Actual;
+                        self.offset = (0, 0);
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => {
+                        self.offset.0 = self.offset.0.saturating_sub(step);
+                    }
+                    KeyCode::Right | KeyCode::Char('l') => {
+                        self.offset.0 = self.offset.0.saturating_add(step);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.offset.1 = self.offset.1.saturating_sub(step * 2);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.offset.1 = self.offset.1.saturating_add(step * 2);
+                    }
+                    KeyCode::PageUp => {
+                        self.offset.1 = self.offset.1.saturating_sub(self.height as usize * 2);
+                    }
+                    KeyCode::PageDown => {
+                        self.offset.1 = self.offset.1.saturating_add(self.height as usize * 2);
+                    }
+                    KeyCode::Home => self.offset = (0, 0),
+                    _ => {}
+                }
             }
-            let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL)
-                && matches!(key.code, KeyCode::Char('c' | 'C'));
-            if ctrl_c || matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q')) {
-                self.done = true;
+            Event::Mouse(mouse) => {
+                use crossterm::event::MouseEventKind;
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        self.offset.1 = self.offset.1.saturating_sub(2);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.offset.1 = self.offset.1.saturating_add(2);
+                    }
+                    _ => {}
+                }
             }
+            _ => {}
         }
     }
 
-    /// Fit the image into the cell grid. Cells are about twice as tall as they
-    /// are wide, so each cell shows one pixel column and two pixel rows.
+    /// Draw two source pixel rows into one terminal cell. `Actual` samples the
+    /// original pixels directly (no resizing, so no detail is lost); `Fit`
+    /// downsamples the whole image when the user wants to see all of it.
     fn build_image_rows(&mut self, width: u16, height: u16) {
-        if self.image_key == (width, height) {
-            return;
-        }
-        self.image_key = (width, height);
-
         let cols = width as usize;
-        let rows = height as usize; // the image uses the whole terminal
-        let mut result = vec![Vec::new(); rows];
+        let rows = height as usize;
         if cols == 0 || rows == 0 {
-            self.image_rows = result;
+            self.image_key = (width, height, self.mode, 0, 0);
+            self.image_rows = vec![Vec::new(); rows];
             return;
         }
 
         let (source_w, source_h) = self.image.dimensions();
-        // Never upscale: one cell already carries two pixel rows, so blowing a
-        // small image up would only make it blocky. Downscale with a sharp
-        // filter instead.
-        let scale = (cols as f64 / source_w as f64)
-            .min(rows as f64 * 2.0 / source_h as f64)
-            .min(1.0);
-        let cell_w = ((source_w as f64 * scale).round() as usize).clamp(1, cols);
-        let cell_h = ((source_h as f64 * scale / 2.0).round() as usize).clamp(1, rows);
-        let thumb = self
-            .image
-            .resize_exact(cell_w as u32, (cell_h * 2) as u32, FilterType::Lanczos3)
-            .to_rgba8();
-        let left = (cols - cell_w) / 2;
-        let top = (rows - cell_h) / 2;
+        let (x0, y0) = self.clamp_offset(source_w as usize, source_h as usize, cols, rows);
+        self.offset = (x0, y0);
+        let key = (width, height, self.mode, x0, y0);
+        if self.image_key == key {
+            return;
+        }
+        self.image_key = key;
 
-        for row in 0..rows {
-            let mut out = Vec::new();
-            let _ = queue!(out, MoveTo(0, row as u16));
-            if row < top || row >= top + cell_h {
-                result[row] = out;
-                continue;
-            }
-            if left > 0 {
-                let _ = queue!(out, Print(" ".repeat(left)));
-            }
-            let y = (row - top) * 2;
-
-            if self.depth == Depth::None {
-                let mut line = String::with_capacity(cell_w);
-                for col in 0..cell_w {
-                    let upper = thumb.get_pixel(col as u32, y as u32);
-                    let lower = thumb.get_pixel(col as u32, (y + 1) as u32);
-                    let sum = upper[0] as u32
-                        + upper[1] as u32
-                        + upper[2] as u32
-                        + lower[0] as u32
-                        + lower[1] as u32
-                        + lower[2] as u32;
-                    let lum = (sum / 6) as usize;
-                    let index = lum * (RAMP.len() - 1) / 255;
-                    line.push(RAMP[index.min(RAMP.len() - 1)] as char);
-                }
-                let _ = queue!(out, Print(line));
-            } else {
-                let mut last_fg: Option<Color> = None;
-                let mut last_bg: Option<Color> = None;
-                let mut run_fg: Option<Color> = None;
-                let mut run_bg: Option<Color> = None;
-                let mut run = String::new();
-                for col in 0..cell_w {
-                    let upper = thumb.get_pixel(col as u32, y as u32);
-                    let lower = thumb.get_pixel(col as u32, (y + 1) as u32);
-                    let fg = color::adapt(
-                        Color::Rgb {
-                            r: upper[0],
-                            g: upper[1],
-                            b: upper[2],
-                        },
-                        self.depth,
-                    );
-                    let bg = color::adapt(
-                        Color::Rgb {
-                            r: lower[0],
-                            g: lower[1],
-                            b: lower[2],
-                        },
-                        self.depth,
-                    );
-                    if Some(fg) != run_fg || Some(bg) != run_bg {
-                        if !run.is_empty() {
-                            let _ = queue!(out, Print(&run));
-                            run.clear();
+        let mut result = vec![Vec::new(); rows];
+        match self.mode {
+            ViewMode::Actual => {
+                let visible_w = (source_w as usize).min(cols);
+                let visible_rows = ((source_h as usize + 1) / 2).min(rows);
+                let left = if visible_w < cols {
+                    (cols - visible_w) / 2
+                } else {
+                    0
+                };
+                let top = if visible_rows < rows {
+                    (rows - visible_rows) / 2
+                } else {
+                    0
+                };
+                for row in 0..rows {
+                    let mut out = Vec::new();
+                    let _ = queue!(out, MoveTo(0, row as u16));
+                    if row >= top && row < top + visible_rows {
+                        if left > 0 {
+                            let _ = queue!(out, Print(" ".repeat(left)));
                         }
-                        if Some(fg) != last_fg {
-                            let _ = queue!(out, SetForegroundColor(fg));
-                            last_fg = Some(fg);
-                        }
-                        if Some(bg) != last_bg {
-                            let _ = queue!(out, SetBackgroundColor(bg));
-                            last_bg = Some(bg);
-                        }
-                        run_fg = Some(fg);
-                        run_bg = Some(bg);
+                        let y = y0 + (row - top) * 2;
+                        self.append_pixel_row(
+                            &mut out,
+                            &self.pixels,
+                            x0 as u32,
+                            y as u32,
+                            visible_w,
+                        );
                     }
-                    run.push(HALF_BLOCK);
-                }
-                if !run.is_empty() {
-                    let _ = queue!(out, Print(&run));
+                    let _ = queue!(out, ResetColor);
+                    result[row] = out;
                 }
             }
-            let _ = queue!(out, ResetColor);
-            result[row] = out;
+            ViewMode::Fit => {
+                // Never upscale: a cell already carries two pixel rows. Only
+                // downscale, with a sharp filter, when the image is too large.
+                let scale = (cols as f64 / source_w as f64)
+                    .min(rows as f64 * 2.0 / source_h as f64)
+                    .min(1.0);
+                let cell_w = ((source_w as f64 * scale).round() as usize).clamp(1, cols);
+                let cell_h = ((source_h as f64 * scale / 2.0).round() as usize).clamp(1, rows);
+                let thumb = self
+                    .image
+                    .resize_exact(cell_w as u32, (cell_h * 2) as u32, FilterType::Lanczos3)
+                    .to_rgba8();
+                let left = (cols - cell_w) / 2;
+                let top = (rows - cell_h) / 2;
+                for row in 0..rows {
+                    let mut out = Vec::new();
+                    let _ = queue!(out, MoveTo(0, row as u16));
+                    if row >= top && row < top + cell_h {
+                        if left > 0 {
+                            let _ = queue!(out, Print(" ".repeat(left)));
+                        }
+                        let y = (row - top) * 2;
+                        self.append_pixel_row(&mut out, &thumb, 0, y as u32, cell_w);
+                    }
+                    let _ = queue!(out, ResetColor);
+                    result[row] = out;
+                }
+            }
         }
         self.image_rows = result;
+    }
+
+    fn clamp_offset(
+        &self,
+        source_w: usize,
+        source_h: usize,
+        cols: usize,
+        rows: usize,
+    ) -> (usize, usize) {
+        if self.mode == ViewMode::Fit {
+            return (0, 0);
+        }
+        (
+            self.offset.0.min(source_w.saturating_sub(cols)),
+            self.offset.1.min(source_h.saturating_sub(rows * 2)),
+        )
+    }
+
+    fn append_pixel_row(
+        &self,
+        out: &mut Vec<u8>,
+        pixels: &RgbaImage,
+        x0: u32,
+        y: u32,
+        count: usize,
+    ) {
+        if self.depth == Depth::None {
+            let mut line = String::with_capacity(count);
+            for col in 0..count {
+                let upper = self.pixel_lum(pixels, x0 + col as u32, y);
+                let lower = self.pixel_lum(pixels, x0 + col as u32, y + 1);
+                let index = ((upper + lower) / 2) * (RAMP.len() - 1) / 255;
+                line.push(RAMP[index.min(RAMP.len() - 1)] as char);
+            }
+            let _ = queue!(out, Print(line));
+            return;
+        }
+
+        let mut last_fg: Option<Color> = None;
+        let mut last_bg: Option<Color> = None;
+        let mut run_fg: Option<Color> = None;
+        let mut run_bg: Option<Color> = None;
+        let mut run = String::new();
+        for col in 0..count {
+            let x = x0 + col as u32;
+            let fg = self.pixel_color(pixels, x, y);
+            let bg = self.pixel_color(pixels, x, y + 1);
+            if Some(fg) != run_fg || Some(bg) != run_bg {
+                if !run.is_empty() {
+                    let _ = queue!(out, Print(&run));
+                    run.clear();
+                }
+                if Some(fg) != last_fg {
+                    let _ = queue!(out, SetForegroundColor(fg));
+                    last_fg = Some(fg);
+                }
+                if Some(bg) != last_bg {
+                    let _ = queue!(out, SetBackgroundColor(bg));
+                    last_bg = Some(bg);
+                }
+                run_fg = Some(fg);
+                run_bg = Some(bg);
+            }
+            run.push(HALF_BLOCK);
+        }
+        if !run.is_empty() {
+            let _ = queue!(out, Print(&run));
+        }
+    }
+
+    fn pixel_color(&self, pixels: &RgbaImage, x: u32, y: u32) -> Color {
+        if x < pixels.width() && y < pixels.height() {
+            let pixel = pixels.get_pixel(x, y);
+            color::adapt(
+                Color::Rgb {
+                    r: pixel[0],
+                    g: pixel[1],
+                    b: pixel[2],
+                },
+                self.depth,
+            )
+        } else {
+            self.theme.bg
+        }
+    }
+
+    fn pixel_lum(&self, pixels: &RgbaImage, x: u32, y: u32) -> usize {
+        if x >= pixels.width() || y >= pixels.height() {
+            return 0;
+        }
+        let pixel = pixels.get_pixel(x, y);
+        (pixel[0] as usize + pixel[1] as usize + pixel[2] as usize) / 3
     }
 
     fn render(&mut self) -> io::Result<()> {

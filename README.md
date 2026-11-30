@@ -17,7 +17,7 @@ Electron, no GUI toolkit, no runtime beyond the terminal.
 - Find with live search and find-and-replace in modals, with match navigation by keyboard or wheel (F1 help is scrollable)
 - Long lines wrap on whole words with a small right margin instead of being clipped
 - `Ctrl/Cmd+Q` asks **Save changes? Y / N** when the buffer is modified
-- Fullscreen inline image viewer for `jpg`, `png`, `gif`, `webp`, `bmp`, `tiff` and more
+- Fullscreen inline image viewer at native 1:1 pixels for `jpg`, `png`, `gif`, `webp`, `bmp`, `tiff` and more
 - Character count on the right side of the status bar
 - Line numbers, status bar, undo/redo, auto-indent, prompt-based open/save
 - Shift+arrow selection, PageUp/PageDown, Ctrl+Home/End
@@ -153,9 +153,11 @@ the status bar.
   the file itself is not changed. Tabs, selection, mouse clicks and scrolling
   follow the wrapped rows. A word longer than the row is still split.
 - Image files open in a fullscreen viewer drawn with colored half-block
-  characters (`▀`). Images are never upscaled (so they stay sharp), are centered
-  with dark side bars when their shape does not match the terminal, and work in
-  Terminal.app without any native inline-image protocol.
+  characters (`▀`). They start at **native 1:1 pixels** — no resizing, so no
+  detail is lost. Use arrows (or the wheel) to pan, `F` to fit the whole image
+  (downscaled), and `1` to return to 1:1. Small images are centered with dark
+  bars. This works in Terminal.app without any native inline-image protocol;
+  terminals smaller than the image show only a crop at 1:1, by necessity.
 - Older macOS Terminal.app builds accept RGB escapes but approximate them into a
   dark palette. zanno detects this and converts colors to 256-color values
   automatically. You can force a mode with `ZANNO_COLOR=truecolor|256|16|none`,
