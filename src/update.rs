@@ -70,6 +70,7 @@ pub fn run() -> Result<(), String> {
 fn platform_asset() -> Result<(&'static str, &'static str), String> {
     match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => Ok(("zanno-macos-arm64.tar.gz", "zanno")),
+        ("macos", "x86_64") => Ok(("zanno-macos-x86_64.tar.gz", "zanno")),
         ("linux", "x86_64") => Ok(("zanno-linux-x86_64.tar.gz", "zanno")),
         ("windows", "x86_64") => Ok(("zanno-windows-x86_64.zip", "zanno.exe")),
         (os, arch) => Err(format!(

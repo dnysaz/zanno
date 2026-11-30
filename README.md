@@ -39,7 +39,7 @@ source with `cargo install --git https://github.com/dnysaz/zanno`.
 Useful overrides:
 
 ```bash
-ZANNO_VERSION=v0.1.3 sh install.sh              # pin a version
+ZANNO_VERSION=v0.1.4 sh install.sh              # pin a version
 ZANNO_INSTALL_DIR=/usr/local/bin sh install.sh  # change destination
 ```
 
@@ -76,7 +76,7 @@ Prebuilt archives for Linux x86_64, macOS arm64 and Windows x86_64 are attached
 to every version tag by `.github/workflows/release.yml`. Each archive contains
 both `zanno` and `zn`, and a `checksums.txt` file is published alongside them.
 Browse or download them directly at
-https://github.com/dnysaz/zanno/releases (latest: `v0.1.3`).
+https://github.com/dnysaz/zanno/releases (latest: `v0.1.4`).
 
 ## Usage
 
