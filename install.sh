@@ -10,6 +10,7 @@ CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
 INSTALL_DIR="${ZANNO_INSTALL_DIR:-$CARGO_BIN}"
 ALIAS="zn"
 path_profiles=""
+path_reload=""
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -89,6 +90,15 @@ persist_path() {
       add_path_file "$HOME/.profile"
       ;;
   esac
+
+  if [ -n "$path_profiles" ]; then
+    case "$shell_name" in
+      fish) path_reload="source \"$HOME/.config/fish/conf.d/zanno.fish\"" ;;
+      zsh) path_reload="source ~/.zshrc" ;;
+      bash) path_reload="source ~/.bashrc" ;;
+      *) path_reload="source ~/.profile" ;;
+    esac
+  fi
   return 0
 }
 
@@ -99,9 +109,10 @@ finish() {
     say "$ver installed to $INSTALL_DIR/zanno"
     say "Short alias: $INSTALL_DIR/$ALIAS"
   fi
-  if [ -n "$path_profiles" ]; then
+  if [ -n "$path_reload" ]; then
     say "PATH updated in:$path_profiles"
-    say "Open a new terminal to run:  zanno --help   or   zn --help"
+    say "This terminal: run  $path_reload"
+    say "Or open a new terminal. After that:  zanno --help   or   zn --help"
   else
     case ":$PATH:" in
       *":$INSTALL_DIR:"*) say "Run:  zanno --help   or   zn --help" ;;

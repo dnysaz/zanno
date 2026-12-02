@@ -41,6 +41,13 @@ It also adds that directory to your shell profile, so new terminals can run
 platform, it falls back to building from source with
 `cargo install --git https://github.com/dnysaz/zanno`.
 
+> **Using the same terminal right after installing?** The installer writes the
+> new `PATH` into your shell profile, but the shell you launched it from has
+> already read the old profile. Run `source ~/.bashrc` (zsh:
+> `source ~/.zshrc`, fish: `source ~/.config/fish/conf.d/zanno.fish`), or open a
+> new terminal. This is only needed once; later logins load the `PATH`
+> automatically.
+
 Useful overrides:
 
 ```bash
