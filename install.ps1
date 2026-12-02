@@ -6,6 +6,35 @@ $Version = if ($env:ZANNO_VERSION) { $env:ZANNO_VERSION } else { "latest" }
 $CargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME "bin" } else { Join-Path $env:USERPROFILE ".cargo\bin" }
 $InstallDir = if ($env:ZANNO_INSTALL_DIR) { $env:ZANNO_INSTALL_DIR } else { $CargoBin }
 
+function Add-ToUserPath {
+  $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  if (($machinePath -split ';') -contains $InstallDir) { return }
+  if ($env:ZANNO_NO_MODIFY_PATH -eq '1') {
+    Write-Host "PATH setup skipped (ZANNO_NO_MODIFY_PATH=1)"
+    if (($env:Path -split ';') -notcontains $InstallDir) {
+      Write-Host "Run:  $InstallDir\zanno.exe --help"
+    }
+    return
+  }
+  try {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = @()
+    if ($userPath) { $parts = $userPath -split ';' | Where-Object { $_ } }
+    if ($parts -notcontains $InstallDir) {
+      $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
+      [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+      Write-Host "Added to your user PATH: $InstallDir"
+      Write-Host "Open a new terminal to use zanno from any directory."
+    }
+  } catch {
+    Write-Host "Could not update PATH automatically: $_"
+    Write-Host "Add this directory to PATH manually: $InstallDir"
+  }
+  if (($env:Path -split ';') -notcontains $InstallDir) {
+    $env:Path = "$InstallDir;$env:Path"
+  }
+}
+
 function Show-Finish {
   $zanno = Join-Path $InstallDir "zanno.exe"
   $zn = Join-Path $InstallDir "zn.exe"
@@ -14,9 +43,7 @@ function Show-Finish {
     Write-Host "$ver installed to $zanno"
     Write-Host "Short alias: $zn"
   }
-  if (($env:Path -split ';') -notcontains $InstallDir) {
-    Write-Host "Add to your PATH:  [Environment]::SetEnvironmentVariable('Path', \"$InstallDir;`$env:Path\", 'User')"
-  }
+  Add-ToUserPath
   Write-Host "Run:  zanno --help   or   zn --help"
 }
 

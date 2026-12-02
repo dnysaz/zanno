@@ -9,6 +9,7 @@ VERSION="${ZANNO_VERSION:-latest}"
 CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
 INSTALL_DIR="${ZANNO_INSTALL_DIR:-$CARGO_BIN}"
 ALIAS="zn"
+path_profiles=""
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -16,17 +17,97 @@ fail() {
   exit 1
 }
 
+# Adds INSTALL_DIR to the user's shell startup files so new sessions find
+# zanno without any manual PATH setup. Re-running the installer is safe: the
+# block is only written once per profile. Set ZANNO_NO_MODIFY_PATH=1 to opt out.
+add_path_file() {
+  profile=$1
+  if [ -f "$profile" ] && grep -Fqx "$path_marker" "$profile" 2>/dev/null; then
+    path_profiles="$path_profiles $profile"
+    return 0
+  fi
+  if {
+    printf '\n%s\n' "$path_marker"
+    printf 'case ":$PATH:" in\n'
+    printf '  *":%s:"*) ;;\n' "$path_escaped"
+    printf '  *) PATH="%s:$PATH" ;;\n' "$path_escaped"
+    printf 'esac\n'
+    printf 'export PATH\n'
+  } >>"$profile" 2>/dev/null; then
+    path_profiles="$path_profiles $profile"
+  fi
+  return 0
+}
+
+persist_path() {
+  if [ "${ZANNO_NO_MODIFY_PATH:-}" = "1" ]; then
+    say "PATH setup skipped (ZANNO_NO_MODIFY_PATH=1)"
+    return 0
+  fi
+  [ -n "${HOME:-}" ] || return 0
+  # These are already on the default PATH, so there is nothing to persist.
+  case "$INSTALL_DIR" in
+    /usr/local/bin | /usr/bin | /bin | /usr/sbin | /sbin) return 0 ;;
+  esac
+
+  path_marker="# zanno installer: PATH ($INSTALL_DIR)"
+  path_escaped=$(printf '%s' "$INSTALL_DIR" |
+    sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/\\$/g' -e 's/`/\\`/g')
+  path_profiles=""
+
+  shell_name=$(basename "${SHELL:-sh}")
+  case "$shell_name" in
+    fish)
+      fish_dir="$HOME/.config/fish/conf.d"
+      if mkdir -p "$fish_dir" 2>/dev/null; then
+        fish_file="$fish_dir/zanno.fish"
+        if [ -f "$fish_file" ] && grep -Fqx "$path_marker" "$fish_file" 2>/dev/null; then
+          path_profiles="$path_profiles $fish_file"
+        elif {
+          printf '%s\n' "$path_marker"
+          printf 'fish_add_path -g "%s"\n' "$path_escaped"
+        } >>"$fish_file" 2>/dev/null; then
+          path_profiles="$path_profiles $fish_file"
+        fi
+      fi
+      ;;
+    zsh)
+      add_path_file "$HOME/.zshrc"
+      add_path_file "$HOME/.zprofile"
+      ;;
+    bash)
+      add_path_file "$HOME/.bashrc"
+      if [ -f "$HOME/.bash_profile" ]; then
+        add_path_file "$HOME/.bash_profile"
+      elif [ -f "$HOME/.bash_login" ]; then
+        add_path_file "$HOME/.bash_login"
+      else
+        add_path_file "$HOME/.profile"
+      fi
+      ;;
+    *)
+      add_path_file "$HOME/.profile"
+      ;;
+  esac
+  return 0
+}
+
 finish() {
+  persist_path
   if [ -x "$INSTALL_DIR/zanno" ]; then
     ver=$("$INSTALL_DIR/zanno" --version 2>/dev/null || printf 'unknown')
     say "$ver installed to $INSTALL_DIR/zanno"
     say "Short alias: $INSTALL_DIR/$ALIAS"
   fi
-  case ":$PATH:" in
-    *":$INSTALL_DIR:"*) ;;
-    *) say "Add to your shell profile: export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
-  esac
-  say "Run:  zanno --help   or   zn --help"
+  if [ -n "$path_profiles" ]; then
+    say "PATH updated in:$path_profiles"
+    say "Open a new terminal to run:  zanno --help   or   zn --help"
+  else
+    case ":$PATH:" in
+      *":$INSTALL_DIR:"*) say "Run:  zanno --help   or   zn --help" ;;
+      *) say "Run:  $INSTALL_DIR/zanno --help" ;;
+    esac
+  fi
 }
 
 # Building from a checkout: detect a real script file next to Cargo.toml.
